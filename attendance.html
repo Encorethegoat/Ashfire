@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#181c24">
+<meta name="mobile-web-app-capable" content="yes">
+<title>AshFire — Attendance & Deadlines</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="stylesheet" href="/styles.css">
+<script src="/app_core.js"></script>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <h2>Attendance & Deadlines</h2>
+      <div class="topbar-actions">
+        <button class="btn btn-ghost btn-sm" onclick="Portal.resync(this)">↻ Sync</button>
+        <a href="/dashboard" class="btn btn-ghost btn-sm">← Dashboard</a>
+        <a href="/leaderboard" class="btn btn-sm">Leaderboard</a>
+      </div>
+    </div>
+
+    <div id="courseGrid" class="cards-grid" style="margin-bottom:26px;"></div>
+
+    <h3 id="deadlines" style="margin-bottom:12px;color:var(--cyan);font-size:16px;">CR Shared Assignments & Links</h3>
+    <div id="crAsgnList" style="display:grid;gap:10px;margin-bottom:26px;"></div>
+
+    <h3 style="margin-bottom:12px;color:var(--pink);font-size:16px;">Synced Course Assignments</h3>
+    <div id="syncAsgnList" style="display:grid;gap:10px;"></div>
+  </div>
+
+<script>
+  const state = Portal.requireAuth();
+  if (state && state.syncData) {
+    Portal.mountMobileDock("attendance");
+    const courses = state.syncData.courses || [];
+    document.getElementById("courseGrid").innerHTML = courses.map(c => {
+      const m = c.metrics || {};
+      const mk = c.marks || {};
+      const color = (m.current_pct || 0) >= 75 ? "var(--mint)" : "var(--pink)";
+      const note = (m.current_pct || 0) >= 75
+        ? `Safe to skip: ${m.safe_skips || 0}`
+        : `Need to attend: ${m.need_to_attend || 0}`;
+      const marksLabel = mk.evaluatedMax > 0 ? `${mk.obtained} / ${mk.evaluatedMax}` : "No marks yet";
+      return `
+        <div class="bento-card">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span class="tag">${Portal.escapeHtml(c.subjectCode)}</span>
+            <span class="mono" style="font-size:21px;font-weight:800;color:${color};">${(m.current_pct || 0).toFixed(1)}%</span>
+          </div>
+          <div style="font-weight:700;margin:10px 0 4px;line-height:1.35;">${Portal.escapeHtml(c.subjectName)}</div>
+          <div class="mono" style="font-size:12px;color:var(--muted);">Present: ${c.present} / ${m.conducted || 0} · ${note}</div>
+          <div class="mono" style="font-size:11.5px;color:var(--cyan);margin-top:6px;">Marks: ${marksLabel}</div>
+        </div>`;
+    }).join("");
+
+    const asgns = state.syncData.assignments || [];
+    document.getElementById("syncAsgnList").innerHTML = asgns.length
+      ? asgns.map(a => `
+          <div class="bento-card" style="padding:14px 16px;">
+            <div class="item-row" style="padding:0;background:transparent;">
+              <div class="item-main">
+                <strong>${Portal.escapeHtml(a.title)}</strong>
+                <div class="mono" style="font-size:12px;color:var(--muted);margin-top:3px;">${Portal.escapeHtml(a.subjectCode)} · Due: ${Portal.escapeHtml(a.dueDate || "N/A")}</div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                ${a.schemaId ? `<button class="btn btn-ghost btn-sm" onclick="downloadSyncedFiles('${Portal.escapeHtml(a.schemaId)}', this)">Attachments</button>` : ""}
+                <span class="tag ${a.isPending ? 'urgent' : 'safe'}">${Portal.escapeHtml(a.status)}</span>
+              </div>
+            </div>
+          </div>`).join("")
+      : `<div class="bento-card" style="color:var(--muted);">No synced assignments found.</div>`;
+
+    Portal.api("/api/portal/feed").then(feed => {
+      const list = feed.crAssignments || [];
+      document.getElementById("crAsgnList").innerHTML = list.length
+        ? list.map(x => `
+            <div class="bento-card" style="padding:14px 16px;">
+              <div class="item-row" style="padding:0;background:transparent;">
+                <div class="item-main">
+                  <strong>${Portal.escapeHtml(x.title)}</strong>
+                  <div class="mono" style="font-size:12px;color:var(--muted);margin-top:3px;">${Portal.escapeHtml(x.subject)} · Due: ${Portal.escapeHtml(x.dueDate)}</div>
+                  ${x.notes ? `<div style="font-size:12.5px;margin-top:5px;color:var(--text);">${Portal.escapeHtml(x.notes)}</div>` : ""}
+                </div>
+                <a href="${Portal.escapeHtml(x.downloadUrl)}" target="_blank" class="btn btn-sm">Download ↗</a>
+              </div>
+            </div>`).join("")
+        : `<div class="bento-card" style="color:var(--muted);">No CR assignments posted yet.</div>`;
+    });
+  }
+
+  async function downloadSyncedFiles(schemaId, btn) {
+    btn.disabled = true;
+    btn.textContent = "Loading...";
+    try {
+      const res = await Portal.api("/api/assignment/files", {
+        method: "POST",
+        body: { schemaId }
+      });
+      const files = res.files || [];
+      if (!files.length) {
+        alert("No attachment files found for this assignment.");
+      } else {
+        const tok = Portal.getData()?.syncData?.syncSessionToken || "";
+        for (const f of files) {
+          const url = `/api/assignment/download?id=${encodeURIComponent(f.documentId)}&type=${encodeURIComponent(f.fileType)}&name=${encodeURIComponent(f.fileName)}`;
+          const r = await fetch(url, { headers: { "X-Session": tok } });
+          if (r.ok) {
+            const blob = await r.blob();
+            const a = document.createElement("a");
+            a.href = URL.createObjectURL(blob);
+            a.download = f.fileName || "attachment";
+            a.click();
+          }
+        }
+      }
+    } catch (e) {
+      alert(e.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Attachments";
+    }
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#181c24">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>AshFire — Sign In</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="stylesheet" href="/styles.css">
+<script src="/app_core.js"></script>
+</head>
+<body style="display:flex;align-items:center;justify-content:center;">
+  <div class="bento-card" style="width:100%;max-width:410px;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;gap:8px;">
+      <span class="tag">SECTION I</span>
+      <div style="display:flex;gap:8px;">
+        <button id="crBox" type="button" class="btn btn-ghost btn-sm mono" onclick="setMode('cr')">CR?</button>
+        <button id="adminBox" type="button" class="btn btn-ghost btn-sm mono" onclick="setMode('admin')">Admin?</button>
+      </div>
+    </div>
+
+    <h1 id="modeTitle" style="font-size:23px;margin-bottom:6px;">Student Sign In</h1>
+    <p id="modeSub" style="font-size:13.5px;color:var(--muted);margin-bottom:20px;line-height:1.45;">
+      Sign in to sync your attendance, marks, and deadlines.
+    </p>
+
+    <form onsubmit="handleLogin(event)" style="display:flex;flex-direction:column;gap:12px;">
+      <input id="u" type="text" placeholder="Student ID or Email" required autocomplete="username">
+      <input id="p" type="password" placeholder="Password" required autocomplete="current-password">
+      <button id="loginBtn" type="submit" class="btn" style="width:100%;min-height:46px;margin-top:4px;font-size:14px;">Sign In →</button>
+    </form>
+
+    <div id="errBox" style="display:none;margin-top:14px;padding:11px 12px;border-radius:12px;background:#2a1820;color:var(--pink);font-size:13px;line-height:1.4;"></div>
+  </div>
+
+<script>
+  let mode = "student";
+  function setMode(m) {
+    mode = (mode === m) ? "student" : m;
+    document.getElementById("crBox").style.borderColor = mode === "cr" ? "var(--cyan)" : "var(--border)";
+    document.getElementById("crBox").style.color = mode === "cr" ? "var(--cyan)" : "var(--text)";
+    document.getElementById("adminBox").style.borderColor = mode === "admin" ? "var(--pink)" : "var(--border)";
+    document.getElementById("adminBox").style.color = mode === "admin" ? "var(--pink)" : "var(--text)";
+
+    const titles = { student: "Student Sign In", cr: "CR Portal Sign In", admin: "Admin Sign In" };
+    const subs = {
+      student: "Sign in to sync your attendance, marks, and deadlines.",
+      cr: "Authorized Class Representative access only.",
+      admin: "Authorized Administrator access only."
+    };
+    document.getElementById("modeTitle").textContent = titles[mode];
+    document.getElementById("modeSub").textContent = subs[mode];
+  }
+
+  async function handleLogin(e) {
+    e.preventDefault();
+    const btn = document.getElementById("loginBtn");
+    const err = document.getElementById("errBox");
+    err.style.display = "none";
+    btn.disabled = true;
+    btn.textContent = "Syncing account...";
+    try {
+      const res = await Portal.api("/api/portal/login", {
+        method: "POST",
+        body: {
+          username: document.getElementById("u").value.trim(),
+          password: document.getElementById("p").value,
+          portalMode: mode
+        }
+      });
+      Portal.saveSession(res);
+      window.location.href = res.redirect || "/dashboard";
+    } catch (ex) {
+      err.textContent = ex.message;
+      err.style.display = "block";
+      btn.disabled = false;
+      btn.textContent = "Sign In →";
+    }
+  }
+</script>
+</body>
+</html>

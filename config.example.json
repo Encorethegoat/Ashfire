@@ -1,0 +1,55 @@
+{
+  "base_url": "https://erp.example.edu",
+  "ngrok_token": "YOUR_NGROK_AUTHTOKEN",
+  "static_domain": "your-domain.ngrok-free.dev",
+  "admin_emails": [
+    "admin@example.com"
+  ],
+  "admin_prns": [
+    "00000000000"
+  ],
+  "cr_emails": [
+    "cr@example.com"
+  ],
+  "cr_prns": [
+    "00000000001"
+  ],
+  "default_whitelist": [
+    {
+      "prn": "00000000000",
+      "name": "Admin Name",
+      "email": "admin@example.com"
+    },
+    {
+      "prn": "00000000001",
+      "name": "CR Name",
+      "email": "cr@example.com"
+    }
+  ],
+  "endpoints": {
+    "ajax_referer": "/courses-referer",
+    "login_page": "/login-page",
+    "login_post": "/login-post",
+    "academic_info": "/academic-info",
+    "personal_info": "/personal-info",
+    "check_pfp": "/check-profile-image",
+    "check_pfp_ignore": "check-profile-image",
+    "profile_page": "/profile-page",
+    "pfp_primary": "/profile-image",
+    "pfp_fallbacks": [
+      "/profile-image"
+    ],
+    "terms": "/terms",
+    "attendance": "/attendance",
+    "next_lecture": "/next-lecture",
+    "course_list": "/course-list",
+    "eval_marks": "/eval-marks",
+    "subj_eval_marks": "/subject-eval-marks",
+    "assessments": "/assessments",
+    "attachments": "/attachments",
+    "download_paths": [
+      "/download-primary",
+      "/download-fallback"
+    ]
+  }
+}

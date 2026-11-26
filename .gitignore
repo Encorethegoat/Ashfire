@@ -1,0 +1,17 @@
+# Private config & secrets (DO NOT COMMIT)
+config.json
+.env
+
+# Student data, PII & runtime caches
+section_i_whitelist.json
+leaderboard_cache.json
+cr_announcements.json
+cr_assignments.json
+*.xlsx
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+.venv/
+venv/

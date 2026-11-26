@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#181c24">
+<meta name="mobile-web-app-capable" content="yes">
+<title>AshFire — Admin Studio</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="stylesheet" href="/styles.css">
+<script src="/app_core.js"></script>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <div>
+        <h2>Admin Studio</h2>
+        <div class="mono" style="font-size:11.5px;color:var(--muted);">Master Section I Control</div>
+      </div>
+      <div class="topbar-actions">
+        <a href="/cr" class="btn btn-sm">CR Panel</a>
+        <a href="/leaderboard" class="btn btn-ghost btn-sm">Leaderboard</a>
+        <a href="/dashboard" class="btn btn-ghost btn-sm">Student View</a>
+        <button class="btn btn-danger btn-sm" onclick="Portal.logout()">Sign Out</button>
+      </div>
+    </div>
+
+    <div class="stat-grid">
+      <div class="bento-card">
+        <div class="mono" style="font-size:11px;color:var(--muted);">WHITELISTED</div>
+        <div id="stWl" class="mono" style="font-size:24px;font-weight:800;color:var(--cyan);margin-top:6px;">0</div>
+      </div>
+      <div class="bento-card">
+        <div class="mono" style="font-size:11px;color:var(--muted);">SYNCED STUDENTS</div>
+        <div id="stSynced" class="mono" style="font-size:24px;font-weight:800;color:var(--mint);margin-top:6px;">0</div>
+      </div>
+      <div class="bento-card">
+        <div class="mono" style="font-size:11px;color:var(--muted);">ANNOUNCEMENTS</div>
+        <div id="stAnn" class="mono" style="font-size:24px;font-weight:800;color:var(--lavender);margin-top:6px;">0</div>
+      </div>
+      <div class="bento-card">
+        <div class="mono" style="font-size:11px;color:var(--muted);">CR ASSIGNMENTS</div>
+        <div id="stAsgn" class="mono" style="font-size:24px;font-weight:800;color:var(--pink);margin-top:6px;">0</div>
+      </div>
+    </div>
+
+    <div class="bento-card" style="margin-bottom:18px;">
+      <h3 style="margin-bottom:12px;">Add Student to Whitelist</h3>
+      <form onsubmit="addWl(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px;">
+        <input id="aName" placeholder="Full Name" required>
+        <input id="aPrn" placeholder="Student ID">
+        <input id="aEmail" type="email" placeholder="Email">
+        <button class="btn" type="submit">+ Add Student</button>
+      </form>
+    </div>
+
+    <div class="bento-card">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+        <h3>Section I Authorized List</h3>
+        <input id="searchBox" placeholder="Search name, ID, or email..." oninput="renderWhitelist()" style="max-width:280px;">
+      </div>
+      <div id="wlList" style="display:flex;flex-direction:column;gap:8px;max-height:500px;overflow-y:auto;"></div>
+    </div>
+  </div>
+
+<script>
+  let allStudents = [];
+  if (Portal.requireAuth(["admin"])) {
+    Portal.mountMobileDock("admin");
+    loadOverview();
+  }
+
+  async function loadOverview() {
+    const res = await Portal.api("/api/admin/overview");
+    document.getElementById("stWl").textContent = res.whitelistCount || 0;
+    document.getElementById("stSynced").textContent = res.syncedStudentsCount || 0;
+    document.getElementById("stAnn").textContent = res.announcementsCount || 0;
+    document.getElementById("stAsgn").textContent = res.crAssignmentsCount || 0;
+    allStudents = res.students || [];
+    renderWhitelist();
+  }
+
+  function renderWhitelist() {
+    const q = (document.getElementById("searchBox").value || "").trim().toLowerCase();
+    const filtered = allStudents.filter(s =>
+      !q ||
+      (s.name || "").toLowerCase().includes(q) ||
+      (s.prn || "").toLowerCase().includes(q) ||
+      (s.email || "").toLowerCase().includes(q)
+    );
+    document.getElementById("wlList").innerHTML = filtered.map(s => {
+      const key = s.prn || s.email;
+      return `
+        <div class="item-row">
+          <div class="item-main">
+            <strong>${Portal.escapeHtml(s.name || "Student")}</strong>
+            <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(s.prn || "-")} · ${Portal.escapeHtml(s.email || "-")}</div>
+          </div>
+          <button class="btn btn-danger btn-sm" onclick="removeWl('${Portal.escapeHtml(key)}')">Remove</button>
+        </div>`;
+    }).join("");
+  }
+
+  async function addWl(e) {
+    e.preventDefault();
+    await Portal.api("/api/cr/whitelist", {
+      method: "POST",
+      body: {
+        name: document.getElementById("aName").value,
+        prn: document.getElementById("aPrn").value,
+        email: document.getElementById("aEmail").value
+      }
+    });
+    e.target.reset();
+    loadOverview();
+  }
+
+  async function removeWl(key) {
+    if (!confirm(`Remove ${key} from Section I access list?`)) return;
+    await Portal.api(`/api/cr/whitelist/${encodeURIComponent(key)}`, { method: "DELETE" });
+    loadOverview();
+  }
+</script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#181c24">
+<meta name="mobile-web-app-capable" content="yes">
+<title>AshFire — Leaderboard</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="stylesheet" href="/styles.css">
+<script src="/app_core.js"></script>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <h2>Section I Leaderboard</h2>
+      <div class="topbar-actions">
+        <a href="/dashboard" class="btn btn-ghost btn-sm">← Dashboard</a>
+        <a href="/attendance" class="btn btn-ghost btn-sm">Attendance</a>
+      </div>
+    </div>
+
+    <div class="bento-card filter-bar" style="margin-bottom:16px;">
+      <select id="metricSel" onchange="renderBoard()">
+        <option value="marks">Rank by Marks (%)</option>
+        <option value="attendance">Rank by Attendance (%)</option>
+      </select>
+      <select id="subjectSel" onchange="renderBoard()">
+        <option value="ALL">All Subjects (Overall)</option>
+      </select>
+      <span id="syncedCount" class="tag" style="margin-left:auto;">0 students</span>
+    </div>
+
+    <div id="boardList" style="display:flex;flex-direction:column;gap:10px;"></div>
+  </div>
+
+<script>
+  const state = Portal.requireAuth();
+  if (state) Portal.mountMobileDock("leaderboard");
+  const myPrn = state?.syncData?.profile?.prn || "";
+  let boardData = [];
+
+  Portal.api("/api/portal/leaderboard").then(res => {
+    boardData = res.entries || [];
+    document.getElementById("syncedCount").textContent = `${boardData.length} ranked`;
+    const sel = document.getElementById("subjectSel");
+    (res.subjects || []).forEach(s => {
+      const opt = document.createElement("option");
+      opt.value = s.code;
+      opt.textContent = `${s.code} — ${s.name}`;
+      sel.appendChild(opt);
+    });
+    renderBoard();
+  });
+
+  function renderBoard() {
+    const metric = document.getElementById("metricSel").value;
+    const subj = document.getElementById("subjectSel").value;
+
+    const rows = boardData.map(e => {
+      if (subj === "ALL") {
+        return {
+          name: e.name, prn: e.prn, avatar: e.avatarUrl,
+          val: metric === "marks" ? (e.marksPct || 0) : (e.attendancePct || 0),
+          detail: metric === "marks"
+            ? `${e.marksObtained || 0} / ${e.marksMax || 0} marks`
+            : `${e.present || 0} / ${e.conducted || 0} lectures`
+        };
+      }
+      const s = (e.subjects || []).find(x => x.subjectCode === subj) || {};
+      return {
+        name: e.name, prn: e.prn, avatar: e.avatarUrl,
+        val: metric === "marks" ? (s.marksPct || 0) : (s.attendancePct || 0),
+        detail: metric === "marks"
+          ? `${s.marksObtained || 0} / ${s.marksMax || 0} marks`
+          : `${s.present || 0} / ${s.conducted || 0} lectures`
+      };
+    }).sort((a, b) => b.val - a.val);
+
+    document.getElementById("boardList").innerHTML = rows.length
+      ? rows.map((r, i) => {
+          const isMe = r.prn === myPrn;
+          const border = isMe ? "border-color:var(--cyan);" : "";
+          return `
+            <div class="bento-card" style="padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;${border}">
+              <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+                <span class="mono" style="font-size:16px;font-weight:800;min-width:28px;color:${i < 3 ? 'var(--cyan)' : 'var(--muted)'};">#${i + 1}</span>
+                <img src="${r.avatar}" style="width:40px;height:40px;border-radius:12px;object-fit:cover;flex-shrink:0;">
+                <div style="min-width:0;flex:1;">
+                  <strong style="display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${Portal.escapeHtml(r.name)} ${isMe ? '<span class="tag" style="margin-left:4px;font-size:10px;">YOU</span>' : ''}</strong>
+                  <div class="mono" style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${Portal.escapeHtml(r.prn)} · ${Portal.escapeHtml(r.detail)}</div>
+                </div>
+              </div>
+              <div class="mono" style="font-size:17px;font-weight:800;color:var(--mint);flex-shrink:0;">${Number(r.val).toFixed(1)}%</div>
+            </div>`;
+        }).join("")
+      : `<div class="bento-card" style="color:var(--muted);">No students synced yet.</div>`;
+  }
+</script>
+</body>
+</html>

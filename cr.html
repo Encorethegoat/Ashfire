@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#181c24">
+<meta name="mobile-web-app-capable" content="yes">
+<title>AshFire — CR Portal</title>
+<link rel="manifest" href="/manifest.json">
+<link rel="stylesheet" href="/styles.css">
+<script src="/app_core.js"></script>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <div>
+        <h2>CR Control Panel</h2>
+        <div class="mono" style="font-size:11.5px;color:var(--muted);">Section I Class Representative</div>
+      </div>
+      <div class="topbar-actions">
+        <a href="/dashboard" class="btn btn-ghost btn-sm">Student View</a>
+        <a href="/leaderboard" class="btn btn-ghost btn-sm">Leaderboard</a>
+        <button class="btn btn-danger btn-sm" onclick="Portal.logout()">Sign Out</button>
+      </div>
+    </div>
+
+    <div class="panel-grid" style="margin-bottom:18px;">
+      <!-- Push Announcement -->
+      <div class="bento-card">
+        <h3 style="margin-bottom:12px;color:var(--mint);">Push Announcement</h3>
+        <form onsubmit="postAnn(event)" style="display:flex;flex-direction:column;gap:10px;">
+          <input id="annTitle" placeholder="Announcement Title" required>
+          <textarea id="annMsg" rows="3" placeholder="Message for Section I..." required></textarea>
+          <select id="annPrio">
+            <option value="normal">Normal Priority</option>
+            <option value="urgent">Urgent Priority</option>
+          </select>
+          <button class="btn btn-mint" type="submit">Publish Announcement</button>
+        </form>
+      </div>
+
+      <!-- Push Assignment with Link -->
+      <div class="bento-card">
+        <h3 style="margin-bottom:12px;color:var(--cyan);">Post Assignment / Link</h3>
+        <form onsubmit="postAsgn(event)" style="display:flex;flex-direction:column;gap:10px;">
+          <input id="asTitle" placeholder="Assignment Title" required>
+          <input id="asSubj" placeholder="Subject Name / Code" required>
+          <input id="asDue" placeholder="Due Date (e.g. 28 Nov, 11:59 PM)" required>
+          <input id="asUrl" type="url" placeholder="Download Link (Drive / MediaFire)" required>
+          <input id="asNotes" placeholder="Optional instructions">
+          <button class="btn" type="submit">Push to All Students</button>
+        </form>
+      </div>
+
+      <!-- Add Student to Section I -->
+      <div class="bento-card">
+        <h3 style="margin-bottom:12px;color:var(--lavender);">Add Student to Access List</h3>
+        <form onsubmit="addStudent(event)" style="display:flex;flex-direction:column;gap:10px;margin-bottom:12px;">
+          <input id="wlName" placeholder="Full Name" required>
+          <input id="wlPrn" placeholder="Student ID">
+          <input id="wlEmail" type="email" placeholder="Student Email">
+          <button class="btn" style="background:var(--lavender);" type="submit">+ Grant Access</button>
+        </form>
+        <div id="wlCount" class="mono" style="font-size:12px;color:var(--muted);"></div>
+      </div>
+    </div>
+
+    <!-- Live Posted Items Management -->
+    <div class="panel-grid">
+      <div class="bento-card">
+        <h3 style="margin-bottom:12px;color:var(--mint);">Active Announcements</h3>
+        <div id="activeAnns" style="display:flex;flex-direction:column;gap:8px;max-height:300px;overflow-y:auto;"></div>
+      </div>
+      <div class="bento-card">
+        <h3 style="margin-bottom:12px;color:var(--cyan);">Active CR Assignments</h3>
+        <div id="activeAsgns" style="display:flex;flex-direction:column;gap:8px;max-height:300px;overflow-y:auto;"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  if (Portal.requireAuth(["cr", "admin"])) {
+    Portal.mountMobileDock("cr");
+    refreshCrFeed();
+  }
+
+  async function refreshCrFeed() {
+    const [feed, wl] = await Promise.all([
+      Portal.api("/api/portal/feed"),
+      Portal.api("/api/cr/whitelist")
+    ]);
+    document.getElementById("wlCount").textContent = `Authorized students: ${(wl.students || []).length}`;
+
+    const anns = feed.announcements || [];
+    document.getElementById("activeAnns").innerHTML = anns.length
+      ? anns.map(a => `
+          <div class="item-row">
+            <div class="item-main">
+              <strong style="font-size:13px;">${Portal.escapeHtml(a.title)}</strong>
+              <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(a.message)}</div>
+            </div>
+            <button class="btn btn-danger btn-sm" onclick="delAnn('${a.id}')">Delete</button>
+          </div>`).join("")
+      : `<div style="font-size:12px;color:var(--muted);">No announcements posted.</div>`;
+
+    const asgns = feed.crAssignments || [];
+    document.getElementById("activeAsgns").innerHTML = asgns.length
+      ? asgns.map(x => `
+          <div class="item-row">
+            <div class="item-main">
+              <strong style="font-size:13px;">${Portal.escapeHtml(x.title)}</strong>
+              <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(x.subject)} · ${Portal.escapeHtml(x.dueDate)}</div>
+            </div>
+            <button class="btn btn-danger btn-sm" onclick="delAsgn('${x.id}')">Delete</button>
+          </div>`).join("")
+      : `<div style="font-size:12px;color:var(--muted);">No CR assignments posted.</div>`;
+  }
+
+  async function postAnn(e) {
+    e.preventDefault();
+    await Portal.api("/api/cr/announcements", {
+      method: "POST",
+      body: {
+        title: document.getElementById("annTitle").value,
+        message: document.getElementById("annMsg").value,
+        priority: document.getElementById("annPrio").value
+      }
+    });
+    e.target.reset();
+    refreshCrFeed();
+  }
+
+  async function delAnn(id) {
+    await Portal.api(`/api/cr/announcements/${id}`, { method: "DELETE" });
+    refreshCrFeed();
+  }
+
+  async function postAsgn(e) {
+    e.preventDefault();
+    await Portal.api("/api/cr/assignments", {
+      method: "POST",
+      body: {
+        title: document.getElementById("asTitle").value,
+        subject: document.getElementById("asSubj").value,
+        dueDate: document.getElementById("asDue").value,
+        downloadUrl: document.getElementById("asUrl").value,
+        notes: document.getElementById("asNotes").value
+      }
+    });
+    e.target.reset();
+    refreshCrFeed();
+  }
+
+  async function delAsgn(id) {
+    await Portal.api(`/api/cr/assignments/${id}`, { method: "DELETE" });
+    refreshCrFeed();
+  }
+
+  async function addStudent(e) {
+    e.preventDefault();
+    await Portal.api("/api/cr/whitelist", {
+      method: "POST",
+      body: {
+        name: document.getElementById("wlName").value,
+        prn: document.getElementById("wlPrn").value,
+        email: document.getElementById("wlEmail").value
+      }
+    });
+    e.target.reset();
+    refreshCrFeed();
+  }
+</script>
+</body>
+</html>
