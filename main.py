@@ -535,15 +535,26 @@ def extract_deadlines(raw: Dict[str, Any]):
     )
 
 
-def find_schema_id(raw: Dict[str, Any]) -> Optional[str]:
+def find_hex_id(raw: Dict[str, Any], *needles: str) -> Optional[str]:
     hexes = [
-        (k, v.strip()) for k, v in _iter_leaves(raw)
+        (k.lower(), v.strip()) for k, v in _iter_leaves(raw)
         if isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{32}", v.strip())
     ]
     for k, v in hexes:
-        if "schem" in k.lower():
+        if all(n in k for n in needles):
             return v
-    return hexes[0][1] if len(hexes) == 1 else None
+    return None
+
+
+def find_schema_id(raw: Dict[str, Any]) -> Optional[str]:
+    found = find_hex_id(raw, "schem")
+    if found:
+        return found
+    hexes = [
+        v.strip() for _, v in _iter_leaves(raw)
+        if isinstance(v, str) and re.fullmatch(r"[0-9a-fA-F]{32}", v.strip())
+    ]
+    return hexes[0] if len(hexes) == 1 else None
 
 
 def normalize_assignment(
@@ -620,6 +631,12 @@ def normalize_assignment(
         "isPending": not is_submitted,
         "isOverdue": bool((not is_submitted) and due_ts is not None and due_ts < now_ms),
         "schemaId": find_schema_id(raw),
+        "studentCoursedataId": find_hex_id(raw, "coursedata") or find_hex_id(raw, "course", "data"),
+        "subjectwiseStudentId": (
+            find_hex_id(raw, "subjectwise", "student")
+            or str(matched_course.get("encoSubjectwiseStudentId") or "")
+            or None
+        ),
     }
 
 
@@ -1052,6 +1069,8 @@ class WhitelistAddReq(BaseModel):
 
 class FilesReq(BaseModel):
     schemaId: str
+    studentCoursedataId: Optional[str] = None
+    subjectwiseStudentId: Optional[str] = None
 
 
 # =====================================================================
@@ -1146,6 +1165,8 @@ def assignment_files(req: FilesReq, x_session: Optional[str] = Header(default=No
     schema_id = req.schemaId.strip()
     if not re.fullmatch(r"[0-9A-Za-z]{8,64}", schema_id):
         raise HTTPException(status_code=400, detail="Invalid assignment ID.")
+
+    # 1. Faculty shared files
     r = session.post(
         f"{BASE_URL}{EP['attachments']}",
         data={"evaluationSchemaId": schema_id},
@@ -1154,11 +1175,45 @@ def assignment_files(req: FilesReq, x_session: Optional[str] = Header(default=No
     )
     rows = r.json() if r.status_code == 200 else []
     files = [
-        {"documentId": f.get("documentId"), "fileName": f.get("fileName") or "file", "fileType": f.get("fileType") or ""}
+        {
+            "documentId": f.get("documentId"),
+            "fileName": f.get("fileName") or "file",
+            "fileType": f.get("fileType") or "TEXT",
+        }
         for f in find_items(rows)
         if isinstance(f, dict) and f.get("documentId") is not None
     ]
-    return {"files": files}
+
+    # 2. Student submitted files
+    submissions = []
+    if req.studentCoursedataId and req.subjectwiseStudentId and EP.get("student_submissions"):
+        try:
+            rs = session.post(
+                f"{BASE_URL}{EP['student_submissions']}",
+                data={
+                    "studentCoursedataId": req.studentCoursedataId.strip(),
+                    "subjectwiseStudentId": req.subjectwiseStudentId.strip(),
+                    "evaluationSchemaId": schema_id,
+                },
+                headers=AJAX_HEADERS,
+                timeout=15,
+            )
+            s_rows = rs.json() if rs.status_code == 200 else []
+            submissions = [
+                {
+                    "documentId": s.get("documentId"),
+                    "eDocId": s.get("eDocId") or "",
+                    "fileName": s.get("name") or "submission",
+                    "fileType": s.get("documentType") or "UPLOADED",
+                    "ext": s.get("type") or "",
+                }
+                for s in find_items(s_rows)
+                if isinstance(s, dict) and s.get("documentId") is not None
+            ]
+        except Exception:
+            submissions = []
+
+    return {"files": files, "submissions": submissions}
 
 
 @app.get("/api/assignment/download")

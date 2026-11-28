@@ -50,6 +50,7 @@
     "download_paths": [
       "/download-primary",
       "/download-fallback"
-    ]
+    ],
+    "student_submissions": "/student-submissions"
   }
 }
