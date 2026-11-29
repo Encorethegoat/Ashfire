@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#121216">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Shared Notes — AshFire</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="shortcut icon" href="/favicon.ico">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.json">
+<link rel="stylesheet" href="/styles.css">
+<script src="/app_core.js"></script>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <div class="topbar-brand"><a href="/dashboard"><img src="/logo.png" alt="AshFire" class="brand-logo"></a><div>
+        <h2>Shared Notes</h2>
+        <div class="mono" style="font-size:11.5px;color:var(--muted);font-weight:700;">Section study materials. Contributors earn 5 credits per unique download.</div></div>
+      </div>
+      <div class="topbar-actions">
+        <a href="/leaderboard?tab=helper" class="btn btn-orange btn-sm">Helper Rankings</a>
+        <a href="/dashboard" class="btn btn-ghost btn-sm">Overview</a>
+      </div>
+    </div>
+
+    <!-- Upload Form Card -->
+    <div class="bento-card card-yellow" style="margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+        <h3 style="font-size:17px;">Upload Document</h3>
+        <span class="tag neutral">5 Credits / Download</span>
+      </div>
+      <form id="uploadForm" onsubmit="uploadNote(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px;">
+        <input id="nTitle" placeholder="Document title" required>
+        <input id="nSubj" list="subjectSuggestions" placeholder="Subject" required><datalist id="subjectSuggestions"></datalist>
+        <select id="nCat">
+          <option value="Notes">Notes</option>
+          <option value="Assignment">Assignment</option>
+          <option value="Lab Manual">Lab Manual</option>
+          <option value="PYQ / Exam">PYQ / Exam</option>
+        </select>
+        <input id="nFile" type="file" required style="padding:8px;">
+        <input id="nDesc" placeholder="Description (optional)" style="grid-column:1 / -1;">
+        <div style="grid-column:1 / -1;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+          <span class="mono" style="font-size:11px;font-weight:800;">Maximum file size: 20 MB</span>
+          <button id="uploadBtn" type="submit" class="btn btn-mint">Upload File</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Filter Bar -->
+    <div class="bento-card filter-bar" style="margin-bottom:16px;">
+      <input id="searchNotes" placeholder="Search title, subject, or uploader" oninput="renderNotes()">
+      <select id="catFilter" onchange="renderNotes()">
+        <option value="ALL">All Categories</option>
+        <option value="Notes">Notes</option>
+        <option value="Assignment">Assignment</option>
+        <option value="Lab Manual">Lab Manual</option>
+        <option value="PYQ / Exam">PYQ / Exam</option>
+      </select>
+      <span id="notesCount" class="tag yellow" style="margin-left:auto;">0 files</span>
+    </div>
+
+    <div id="notesList" style="display:flex;flex-direction:column;gap:12px;"></div>
+  </div>
+
+<script>
+  const state = Portal.requireAuth();
+  let allNotes = [];
+  if (state) {
+    Portal.mountMobileDock("notes");
+    loadNotes();
+  }
+
+  async function loadNotes() {
+    try {
+      const res = await Portal.api("/api/notes");
+      allNotes = res.notes || [];
+      const dl = document.getElementById("subjectSuggestions");
+      if (dl && !dl.children.length && (res.subjects || []).length) {
+        dl.innerHTML = res.subjects.map(s => `<option value="${Portal.escapeHtml(s.code)} — ${Portal.escapeHtml(s.name)}">`).join("");
+      }
+      renderNotes();
+    } catch (e) {
+      document.getElementById("notesList").innerHTML = `<div class="bento-card">${Portal.escapeHtml(e.message)}</div>`;
+    }
+  }
+
+  function formatSize(bytes) {
+    if (!bytes) return "";
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+  }
+
+  function renderNotes() {
+    const q = (document.getElementById("searchNotes").value || "").trim().toLowerCase();
+    const cat = document.getElementById("catFilter").value;
+    const filtered = allNotes.filter(n => {
+      if (cat !== "ALL" && n.category !== cat) return false;
+      if (!q) return true;
+      return (
+        (n.title || "").toLowerCase().includes(q) ||
+        (n.subject || "").toLowerCase().includes(q) ||
+        (n.uploaderName || "").toLowerCase().includes(q) ||
+        (n.uploaderPrn || "").toLowerCase().includes(q) ||
+        (n.fileName || "").toLowerCase().includes(q)
+      );
+    });
+
+    document.getElementById("notesCount").textContent = `${filtered.length} files`;
+    document.getElementById("notesList").innerHTML = filtered.length
+      ? filtered.map((n, idx) => {
+          const dlListHtml = n.isOwner || (n.downloaders && n.downloaders.length)
+            ? `
+              <div id="dlBox-${idx}" style="display:none;margin-top:12px;padding-top:12px;border-top:2px dashed var(--border);">
+                <div class="mono" style="font-size:11px;font-weight:800;margin-bottom:8px;">DOWNLOADED BY (${(n.downloaders || []).length})</div>
+                ${(n.downloaders || []).length
+                  ? (n.downloaders || []).map(d => `
+                      <div class="item-row" style="margin-bottom:6px;padding:8px 12px;">
+                        <div class="item-main">
+                          <strong style="font-size:13px;">${Portal.escapeHtml(d.name)}</strong>
+                          <span class="mono" style="font-size:11px;color:var(--muted);margin-left:6px;">PRN ${Portal.escapeHtml(d.prn)}</span>
+                        </div>
+                        <span class="tag safe">+5 CR · ${Portal.escapeHtml(d.downloadedAt || "")}</span>
+                      </div>`).join("")
+                  : `<div class="mono" style="font-size:11.5px;color:var(--muted);">No downloads yet.</div>`}
+              </div>`
+            : "";
+
+          return `
+            <div class="bento-card">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+                  <img src="${n.uploaderAvatar}" style="width:44px;height:44px;border-radius:12px;border:2px solid var(--border);object-fit:cover;flex-shrink:0;">
+                  <div style="min-width:0;flex:1;">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <strong style="font-size:15.5px;">${Portal.escapeHtml(n.title)}</strong>
+                      <span class="tag">${Portal.escapeHtml(n.category)}</span>
+                      <span class="tag neutral">${Portal.escapeHtml(n.subject)}</span>
+                    </div>
+                    <div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <span>By <strong>${Portal.escapeHtml(n.uploaderName)}</strong> (${Portal.escapeHtml(n.uploaderPrn)})</span>
+                      ${Portal.bioBadgeHtml(n.uploaderBioTitle)}
+                      <span>· ${Portal.escapeHtml(n.createdAt)}</span>
+                    </div>
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  ${n.isOwner || (n.downloaders && n.downloaders.length)
+                    ? `<button class="btn btn-cyan btn-sm" onclick="toggleDownloaders(${idx})">Downloads (${n.downloadCount})</button>`
+                    : `<span class="tag safe">${n.downloadCount} downloads</span>`}
+                  <button class="btn btn-mint btn-sm" onclick="downloadNote('${n.id}', '${Portal.escapeHtml(n.fileName)}', this)">
+                    Download
+                  </button>
+                  ${n.canDelete ? `<button class="btn btn-danger btn-sm" onclick="deleteNote('${n.id}')">Delete</button>` : ""}
+                </div>
+              </div>
+              <div class="mono" style="font-size:11.5px;margin-top:10px;padding:8px 10px;background:var(--bg);border:2px solid var(--border);border-radius:10px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span>${Portal.escapeHtml(n.fileName)} ${n.fileSize ? '(' + formatSize(n.fileSize) + ')' : ''}</span>
+                <span>${Portal.escapeHtml(n.notes || '')}</span>
+              </div>
+              ${dlListHtml}
+            </div>`;
+        }).join("")
+      : `<div class="bento-card" style="text-align:center;color:var(--muted);font-weight:700;">No documents uploaded for this section.</div>`;
+  }
+
+  function toggleDownloaders(idx) {
+    const el = document.getElementById(`dlBox-${idx}`);
+    if (!el) return;
+    el.style.display = el.style.display === "none" ? "block" : "none";
+  }
+
+  function readFileAsBase64(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(new Error("Could not read file."));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function uploadNote(e) {
+    e.preventDefault();
+    const fileInput = document.getElementById("nFile");
+    const file = fileInput.files[0];
+    if (!file) return alert("Select a file to upload.");
+    if (file.size > 20 * 1024 * 1024) return alert("File exceeds the 20 MB limit.");
+
+    const btn = document.getElementById("uploadBtn");
+    btn.disabled = true;
+    btn.textContent = "Uploading...";
+    try {
+      const b64 = await readFileAsBase64(file);
+      await Portal.api("/api/notes/upload", {
+        method: "POST",
+        body: {
+          title: document.getElementById("nTitle").value.trim(),
+          subject: document.getElementById("nSubj").value.trim(),
+          category: document.getElementById("nCat").value,
+          notes: document.getElementById("nDesc").value.trim(),
+          fileName: file.name,
+          mimeType: file.type || "application/octet-stream",
+          dataBase64: b64
+        }
+      });
+      e.target.reset();
+      await loadNotes();
+    } catch (ex) {
+      alert(ex.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Upload File";
+    }
+  }
+
+  async function downloadNote(id, fileName, btn) {
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Downloading...";
+    try {
+      const r = await fetch(`/api/notes/download/${encodeURIComponent(id)}`, {
+        headers: { "Authorization": `Bearer ${Portal.getToken()}` }
+      });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        throw new Error(err.detail || "Download failed.");
+      }
+      const awarded = r.headers.get("X-Helper-Credit-Awarded") === "5";
+      const blob = await r.blob();
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = fileName || "note";
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+      if (awarded) {
+        loadNotes();
+      }
+    } catch (ex) {
+      alert(ex.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  }
+
+  async function deleteNote(id) {
+    if (!confirm("Delete this file?")) return;
+    await Portal.api(`/api/notes/${encodeURIComponent(id)}`, { method: "DELETE" });
+    loadNotes();
+  }
+</script>
+</body>
+</html>

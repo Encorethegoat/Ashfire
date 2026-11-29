@@ -3,9 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#181c24">
+<meta name="theme-color" content="#121216">
 <meta name="mobile-web-app-capable" content="yes">
-<title>AshFire — Leaderboard</title>
+<title>Leaderboard — AshFire</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="shortcut icon" href="/favicon.ico">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.json">
 <link rel="stylesheet" href="/styles.css">
 <script src="/app_core.js"></script>
@@ -13,22 +16,30 @@
 <body>
   <div class="container">
     <div class="topbar">
-      <h2>Section I Leaderboard</h2>
+      <div class="topbar-brand">
+        <a href="/dashboard"><img src="/logo.png" alt="AshFire" class="brand-logo"></a>
+        <h2 id="lbTitle">Section Leaderboard</h2>
+      </div>
       <div class="topbar-actions">
-        <a href="/dashboard" class="btn btn-ghost btn-sm">← Dashboard</a>
-        <a href="/attendance" class="btn btn-ghost btn-sm">Attendance</a>
+        <a href="/notes" class="btn btn-mint btn-sm">Upload Notes</a>
+        <a href="/people" class="btn btn-cyan btn-sm">Directory</a>
+        <a href="/dashboard" class="btn btn-ghost btn-sm">Overview</a>
       </div>
     </div>
 
-    <div class="bento-card filter-bar" style="margin-bottom:16px;">
-      <select id="metricSel" onchange="renderBoard()">
-        <option value="marks">Rank by Marks (%)</option>
-        <option value="attendance">Rank by Attendance (%)</option>
-      </select>
-      <select id="subjectSel" onchange="renderBoard()">
-        <option value="ALL">All Subjects (Overall)</option>
-      </select>
-      <span id="syncedCount" class="tag" style="margin-left:auto;">0 students</span>
+    <div class="bento-card" style="margin-bottom:16px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;">
+      <div class="tab-bar">
+        <button id="tabHelper" class="tab-btn" onclick="setTab('helper')">Helpers</button>
+        <button id="tabMarks" class="tab-btn active" onclick="setTab('marks')">Marks</button>
+        <button id="tabAtt" class="tab-btn" onclick="setTab('attendance')">Attendance</button>
+      </div>
+      <div class="filter-bar" style="margin-left:auto;">
+        <select id="adminSecSel" onchange="loadLeaderboard()" style="display:none;min-width:160px;"></select>
+        <select id="subjectSel" onchange="renderBoard()" style="min-width:190px;">
+          <option value="ALL">All Subjects</option>
+        </select>
+        <span id="syncedCount" class="tag yellow">0 ranked</span>
+      </div>
     </div>
 
     <div id="boardList" style="display:flex;flex-direction:column;gap:10px;"></div>
@@ -38,63 +49,142 @@
   const state = Portal.requireAuth();
   if (state) Portal.mountMobileDock("leaderboard");
   const myPrn = state?.syncData?.profile?.prn || "";
+  const isAdmin = Portal.getRole() === "admin";
   let boardData = [];
+  let helperData = [];
+  let sectionsLoaded = false;
+  let currentTab = new URLSearchParams(window.location.search).get("tab") === "helper" ? "helper" : "marks";
 
-  Portal.api("/api/portal/leaderboard").then(res => {
+  function setTab(t) {
+    currentTab = t;
+    document.getElementById("tabHelper").classList.toggle("active", t === "helper");
+    document.getElementById("tabMarks").classList.toggle("active", t === "marks");
+    document.getElementById("tabAtt").classList.toggle("active", t === "attendance");
+    document.getElementById("subjectSel").style.display = t === "helper" ? "none" : "block";
+    renderBoard();
+  }
+
+  async function loadLeaderboard() {
+    const secSel = document.getElementById("adminSecSel");
+    const qs = isAdmin && secSel.value ? `?section=${encodeURIComponent(secSel.value)}` : "";
+    const res = await Portal.api("/api/portal/leaderboard" + qs);
     boardData = res.entries || [];
-    document.getElementById("syncedCount").textContent = `${boardData.length} ranked`;
+    helperData = res.helpers || [];
+    document.getElementById("lbTitle").textContent = res.section === "ALL" ? "All Sections Leaderboard" : `Section ${res.section} Leaderboard`;
+
+    if (isAdmin && !sectionsLoaded && (res.sections || []).length > 1) {
+      secSel.style.display = "block";
+      secSel.innerHTML = `<option value="${Portal.escapeHtml(res.section)}">Section ${Portal.escapeHtml(res.section)}</option>` +
+        `<option value="ALL">All Sections</option>` +
+        res.sections.filter(s => s !== res.section).map(s => `<option value="${Portal.escapeHtml(s)}">Section ${Portal.escapeHtml(s)}</option>`).join("");
+      sectionsLoaded = true;
+    }
+
     const sel = document.getElementById("subjectSel");
+    const prev = sel.value;
+    sel.innerHTML = `<option value="ALL">All Subjects</option>`;
     (res.subjects || []).forEach(s => {
       const opt = document.createElement("option");
       opt.value = s.code;
       opt.textContent = `${s.code} — ${s.name}`;
       sel.appendChild(opt);
     });
-    renderBoard();
-  });
+    if ([...sel.options].some(o => o.value === prev)) sel.value = prev;
+    setTab(currentTab);
+  }
+
+  loadLeaderboard();
 
   function renderBoard() {
-    const metric = document.getElementById("metricSel").value;
+    if (currentTab === "helper") {
+      document.getElementById("syncedCount").textContent = `${helperData.length} helpers`;
+      document.getElementById("boardList").innerHTML = helperData.length
+        ? helperData.map((h, i) => {
+            const isMe = h.prn === myPrn;
+            const bg = i === 0 ? "card-yellow" : (i === 1 ? "card-pink" : (i === 2 ? "card-mint" : ""));
+            return `
+              <div class="bento-card ${bg}" onclick="window.location.href='/profile?prn=${encodeURIComponent(h.prn)}'" style="cursor:pointer;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+                  <span class="display" style="font-size:18px;min-width:34px;">#${i + 1}</span>
+                  <img src="${h.avatarUrl}" style="width:44px;height:44px;border-radius:12px;border:2px solid var(--border);object-fit:cover;flex-shrink:0;">
+                  <div style="min-width:0;flex:1;">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                      <strong style="font-size:14.5px;">${Portal.escapeHtml(h.name)}</strong>
+                      ${Portal.bioBadgeHtml(h.bioTitle)}
+                      ${isMe ? '<span class="tag neutral">YOU</span>' : ''}
+                      ${Portal.instaBadgeHtml(h.instagram)}
+                    </div>
+                    <div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:3px;font-weight:700;">
+                      ${h.rollNo ? 'Roll #' + Portal.escapeHtml(h.rollNo) + ' · ' : ''}PRN ${Portal.escapeHtml(h.prn)} · ${h.uploadsCount || 0} uploads · ${h.uniqueDownloads || 0} downloads
+                    </div>
+                  </div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;" onclick="event.stopPropagation()">
+                  <div class="tag orange" style="font-size:14px;padding:6px 12px;">${h.credits || 0} pts</div>
+                  ${isAdmin && (h.credits || 0) > 0 ? `<button class="btn btn-danger btn-sm" onclick="adminResetHelper('${Portal.escapeHtml(h.prn)}', '${Portal.escapeHtml(h.name)}')">Reset</button>` : ""}
+                </div>
+              </div>`;
+          }).join("")
+        : `<div class="bento-card" style="text-align:center;">
+             <strong>No helper credits recorded yet.</strong>
+             <div class="mono" style="font-size:12px;color:var(--muted);margin-top:6px;">Upload study materials to earn helper credits.</div>
+             <a href="/notes" class="btn btn-mint btn-sm" style="margin-top:12px;">Open Shared Notes</a>
+           </div>`;
+      return;
+    }
+
     const subj = document.getElementById("subjectSel").value;
+    document.getElementById("syncedCount").textContent = `${boardData.length} ranked`;
 
     const rows = boardData.map(e => {
       if (subj === "ALL") {
         return {
-          name: e.name, prn: e.prn, avatar: e.avatarUrl,
-          val: metric === "marks" ? (e.marksPct || 0) : (e.attendancePct || 0),
-          detail: metric === "marks"
+          name: e.name, prn: e.prn, rollNo: e.rollNo, avatar: e.avatarUrl, bioTitle: e.bioTitle, instagram: e.instagram,
+          val: currentTab === "marks" ? (e.marksPct || 0) : (e.attendancePct || 0),
+          detail: currentTab === "marks"
             ? `${e.marksObtained || 0} / ${e.marksMax || 0} marks`
-            : `${e.present || 0} / ${e.conducted || 0} lectures`
+            : `${e.present || 0} / ${e.conducted || 0} sessions`
         };
       }
       const s = (e.subjects || []).find(x => x.subjectCode === subj) || {};
       return {
-        name: e.name, prn: e.prn, avatar: e.avatarUrl,
-        val: metric === "marks" ? (s.marksPct || 0) : (s.attendancePct || 0),
-        detail: metric === "marks"
+        name: e.name, prn: e.prn, rollNo: e.rollNo, avatar: e.avatarUrl, bioTitle: e.bioTitle, instagram: e.instagram,
+        val: currentTab === "marks" ? (s.marksPct || 0) : (s.attendancePct || 0),
+        detail: currentTab === "marks"
           ? `${s.marksObtained || 0} / ${s.marksMax || 0} marks`
-          : `${s.present || 0} / ${s.conducted || 0} lectures`
+          : `${s.present || 0} / ${s.conducted || 0} sessions`
       };
     }).sort((a, b) => b.val - a.val);
 
     document.getElementById("boardList").innerHTML = rows.length
       ? rows.map((r, i) => {
           const isMe = r.prn === myPrn;
-          const border = isMe ? "border-color:var(--cyan);" : "";
+          const bg = isMe ? "card-cyan" : "";
           return `
-            <div class="bento-card" style="padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;${border}">
+            <div class="bento-card ${bg}" onclick="window.location.href='/profile?prn=${encodeURIComponent(r.prn)}'" style="cursor:pointer;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
               <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
-                <span class="mono" style="font-size:16px;font-weight:800;min-width:28px;color:${i < 3 ? 'var(--cyan)' : 'var(--muted)'};">#${i + 1}</span>
-                <img src="${r.avatar}" style="width:40px;height:40px;border-radius:12px;object-fit:cover;flex-shrink:0;">
+                <span class="display" style="font-size:17px;min-width:34px;">#${i + 1}</span>
+                <img src="${r.avatar}" style="width:42px;height:42px;border-radius:12px;border:2px solid var(--border);object-fit:cover;flex-shrink:0;">
                 <div style="min-width:0;flex:1;">
-                  <strong style="display:block;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${Portal.escapeHtml(r.name)} ${isMe ? '<span class="tag" style="margin-left:4px;font-size:10px;">YOU</span>' : ''}</strong>
-                  <div class="mono" style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${Portal.escapeHtml(r.prn)} · ${Portal.escapeHtml(r.detail)}</div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                    <strong style="font-size:14px;">${Portal.escapeHtml(r.name)}</strong>
+                    ${Portal.bioBadgeHtml(r.bioTitle)}
+                    ${isMe ? '<span class="tag yellow">YOU</span>' : ''}
+                    ${Portal.instaBadgeHtml(r.instagram)}
+                  </div>
+                  <div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:2px;font-weight:700;">${r.rollNo ? 'Roll #' + Portal.escapeHtml(r.rollNo) + ' · ' : ''}PRN ${Portal.escapeHtml(r.prn)} · ${Portal.escapeHtml(r.detail)}</div>
                 </div>
               </div>
-              <div class="mono" style="font-size:17px;font-weight:800;color:var(--mint);flex-shrink:0;">${Number(r.val).toFixed(1)}%</div>
+              <div class="display" style="font-size:18px;flex-shrink:0;">${Number(r.val).toFixed(1)}%</div>
             </div>`;
         }).join("")
-      : `<div class="bento-card" style="color:var(--muted);">No students synced yet.</div>`;
+      : `<div class="bento-card" style="color:var(--muted);">No student records synced yet.</div>`;
+  }
+
+  async function adminResetHelper(prn, name) {
+    if (!confirm(`Reset Helper Credits for ${name} (${prn}) to 0?`)) return;
+    await Portal.api(`/api/admin/credits/reset/${encodeURIComponent(prn)}`, { method: "POST" });
+    loadLeaderboard();
   }
 </script>
 </body>

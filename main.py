@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import json
 import math
@@ -19,10 +20,10 @@ from requests.adapters import HTTPAdapter
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
-app = FastAPI(title="AshFire Section I Portal")
+app = FastAPI(title="AshFire Student Portal")
 
 app.add_middleware(
     CORSMiddleware,
@@ -48,10 +49,31 @@ BASE_URL = CFG["base_url"].rstrip("/")
 EP: Dict[str, Any] = CFG["endpoints"]
 
 EXCEL_FILE = ROOT_DIR / "Section Wise B Tech CSE 2026-27 Roll call List.xlsx"
-WHITELIST_FILE = ROOT_DIR / "section_i_whitelist.json"
+WHITELIST_FILE = ROOT_DIR / "sections_whitelist.json"
+LEGACY_WHITELIST_FILE = ROOT_DIR / "section_i_whitelist.json"
+SECTION_CRS_FILE = ROOT_DIR / "section_crs.json"
+USER_PROFILES_FILE = ROOT_DIR / "user_profiles.json"
 ANNOUNCEMENTS_FILE = ROOT_DIR / "cr_announcements.json"
 CR_ASSIGNMENTS_FILE = ROOT_DIR / "cr_assignments.json"
 LEADERBOARD_FILE = ROOT_DIR / "leaderboard_cache.json"
+SHARED_NOTES_FILE = ROOT_DIR / "shared_notes.json"
+HELPER_CREDITS_FILE = ROOT_DIR / "helper_credits.json"
+UPLOADS_DIR = ROOT_DIR / "uploads"
+UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+PUSH_SUBS_FILE = ROOT_DIR / "push_subscriptions.json"
+VAPID_FILE = ROOT_DIR / "vapid_keys.json"
+WIDGET_TOKENS_FILE = ROOT_DIR / "widget_tokens.json"
+SYNC_SNAPSHOTS_FILE = ROOT_DIR / "sync_snapshots.json"
+DEFAULT_SUBJECTS: List[Dict[str, str]] = CFG.get("default_subjects", [
+    {"code": "CSE1001", "name": "Applied Computational Mathematics"},
+    {"code": "CSE1002", "name": "Basic Electrical and Electronics Engineering"},
+    {"code": "CSE1002P", "name": "Basic Electrical and Electronics Engineering (Lab)"},
+    {"code": "CSE1003", "name": "Computer Organization & Architecture"},
+    {"code": "CSE1004", "name": "Fundamentals Web Technologies"},
+    {"code": "CSE1004P", "name": "Fundamentals Web Technologies (Lab)"},
+    {"code": "CSE1005-I", "name": "Python Programming"},
+    {"code": "CSE1005-IP", "name": "Python Programming (Lab)"},
+])
 
 ADMIN_EMAILS = {e.strip().lower() for e in CFG.get("admin_emails", []) if e}
 ADMIN_PRNS = {str(p).strip() for p in CFG.get("admin_prns", []) if p}
@@ -78,10 +100,12 @@ AJAX_HEADERS = {
 _DATA_LOCK = threading.Lock()
 _PORTAL_SESSIONS: Dict[str, Dict[str, Any]] = {}
 _UPSTREAM_SESSIONS: Dict[str, Dict[str, Any]] = {}
+_SSE_SUBSCRIBERS: List[Dict[str, Any]] = []
+_SSE_LOCK = threading.Lock()
 
 
 # =====================================================================
-# 2. JSON STORAGE & SECTION I WHITELIST ENGINE
+# 2. JSON STORAGE, MULTI-SECTION WHITELIST, PER-SECTION CR & PROFILES
 # =====================================================================
 def _read_json(path: Path, default: Any) -> Any:
     with _DATA_LOCK:
@@ -98,82 +122,107 @@ def _write_json(path: Path, data: Any):
         path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
-def _extract_sec_i_from_excel() -> List[Dict[str, str]]:
-    students: List[Dict[str, str]] = []
-    if not EXCEL_FILE.exists():
-        return students
-    try:
-        import openpyxl
-        wb = openpyxl.load_workbook(EXCEL_FILE, data_only=True)
-        target_sheet = None
-        for name in wb.sheetnames:
-            low = name.strip().lower()
-            if low.startswith("sec_i") or low == "section i" or low == "i":
-                target_sheet = wb[name]
-                break
-        if target_sheet is None:
-            return students
-
-        rows = list(target_sheet.iter_rows(values_only=True))
-        header_idx = 0
-        for idx, row in enumerate(rows):
-            vals = [str(c).strip().lower() for c in row if c is not None]
-            if any("prn" in v for v in vals):
-                header_idx = idx
-                break
-
-        seen = set()
-        for row in rows[header_idx + 1:]:
-            if not row or len(row) < 4:
-                continue
-            prn = str(row[1]).strip() if row[1] is not None else ""
-            name = str(row[2]).strip() if row[2] is not None else ""
-            email = str(row[3]).strip().lower() if row[3] is not None else ""
-            if prn.endswith(".0"):
-                prn = prn[:-2]
-            if not prn and not email:
-                continue
-            key = (prn, email)
-            if key in seen:
-                continue
-            seen.add(key)
-            students.append({"prn": prn, "name": name or prn or email, "email": email})
-    except Exception as e:
-        print(f"[Whitelist] Excel parse warning: {e}")
-    return students
+def normalize_section(sec: Optional[str]) -> str:
+    s = (sec or "").strip()
+    if not s or s == "-":
+        return "I"
+    low = s.lower()
+    if "csf" in low or "cyber" in low:
+        return "IBM CSF"
+    if "aiml" in low or "ibm" in low or "ai & ml" in low or "ai&ml" in low:
+        return "AIML (IBM)"
+    if "lateral" in low or low in ("k", "sec k", "sec_k", "section k"):
+        return "K (Lateral)"
+    m = re.search(r"(?:sec(?:tion)?[_\s-]*)?([a-j])\b", low)
+    if m and len(low) <= 16:
+        return m.group(1).upper()
+    return s.upper() if len(s) <= 3 else s
 
 
 def load_whitelist() -> Dict[str, Any]:
     data = _read_json(WHITELIST_FILE, None)
     if isinstance(data, dict) and isinstance(data.get("students"), list) and len(data["students"]) > 0:
-        return data
+        sections = data.get("sections") or sorted({normalize_section(s.get("section")) for s in data["students"]})
+        return {"sections": sections, "students": data["students"]}
 
-    students = _extract_sec_i_from_excel()
-    must_have = CFG.get("default_whitelist", [])
-    for m in must_have:
-        if not any(
-            (s.get("email", "").lower() == m["email"]) or (m["prn"] and s.get("prn") == m["prn"])
-            for s in students
-        ):
-            students.append(m)
+    legacy = _read_json(LEGACY_WHITELIST_FILE, None)
+    if isinstance(legacy, dict) and isinstance(legacy.get("students"), list):
+        students = [{**s, "section": normalize_section(s.get("section") or "I")} for s in legacy["students"]]
+        payload = {"sections": sorted({s["section"] for s in students}) or ["I"], "students": students}
+        _write_json(WHITELIST_FILE, payload)
+        return payload
 
-    payload = {"section": "I", "students": students}
+    must_have = [{**m, "section": normalize_section(m.get("section") or "I")} for m in CFG.get("default_whitelist", [])]
+    payload = {"sections": sorted({s["section"] for s in must_have}) or ["I"], "students": must_have}
     _write_json(WHITELIST_FILE, payload)
     return payload
+
+
+def find_student_record(identifier: str = "", resolved_prn: str = "") -> Optional[Dict[str, Any]]:
+    ident = (identifier or "").strip().lower()
+    prn = (resolved_prn or "").strip()
+    for s in load_whitelist().get("students", []):
+        s_prn = str(s.get("prn") or "").strip()
+        s_email = str(s.get("email") or "").strip().lower()
+        if (prn and s_prn and prn == s_prn) or (ident and (ident == s_email or ident == s_prn)):
+            return s
+    return None
+
+
+def resolve_user_section(identifier: str = "", resolved_prn: str = "", erp_division: str = "") -> str:
+    rec = find_student_record(identifier, resolved_prn)
+    if rec and rec.get("section"):
+        return normalize_section(rec["section"])
+    if erp_division and erp_division.strip() not in ("", "-"):
+        return normalize_section(erp_division)
+    return "I"
 
 
 def is_whitelisted(identifier: str, resolved_prn: str = "") -> bool:
     ident = (identifier or "").strip().lower()
     prn = (resolved_prn or "").strip()
-    if ident in ADMIN_EMAILS or prn in ADMIN_PRNS or ident in CR_EMAILS or prn in CR_PRNS:
+    if ident in ADMIN_EMAILS or prn in ADMIN_PRNS:
         return True
-    wl = load_whitelist().get("students", [])
-    for s in wl:
-        s_prn = str(s.get("prn") or "").strip()
-        s_email = str(s.get("email") or "").strip().lower()
-        if (prn and s_prn and prn == s_prn) or (ident and (ident == s_email or ident == s_prn)):
-            return True
+    if find_student_record(ident, prn):
+        return True
+    # Also allow assigned section CRs
+    for crs in load_section_crs().values():
+        for c in crs:
+            c_prn = str(c.get("prn") or "").strip()
+            c_email = str(c.get("email") or "").strip().lower()
+            if (prn and c_prn and prn == c_prn) or (ident and (ident == c_email or ident == c_prn)):
+                return True
     return False
+
+
+def load_section_crs() -> Dict[str, List[Dict[str, str]]]:
+    data = _read_json(SECTION_CRS_FILE, None)
+    if isinstance(data, dict):
+        return data
+    seeded: Dict[str, List[Dict[str, str]]] = {}
+    if CR_PRNS or CR_EMAILS:
+        seeded["I"] = []
+        for p in CR_PRNS:
+            rec = find_student_record("", p) or {}
+            seeded["I"].append({"prn": p, "email": rec.get("email", ""), "name": rec.get("name", p)})
+        for e in CR_EMAILS:
+            if not any(x.get("email", "").lower() == e for x in seeded["I"]):
+                rec = find_student_record(e, "") or {}
+                seeded["I"].append({"prn": rec.get("prn", ""), "email": e, "name": rec.get("name", e)})
+    _write_json(SECTION_CRS_FILE, seeded)
+    return seeded
+
+
+def get_cr_section(identifier: str = "", resolved_prn: str = "") -> Optional[str]:
+    ident = (identifier or "").strip().lower()
+    prn = (resolved_prn or "").strip()
+    for sec, crs in load_section_crs().items():
+        for c in crs:
+            c_prn = str(c.get("prn") or "").strip()
+            c_email = str(c.get("email") or "").strip().lower()
+            if (prn and c_prn and prn == c_prn) or (ident and (ident == c_email or ident == c_prn)):
+                return normalize_section(sec)
+    return None
 
 
 def resolve_role(identifier: str, resolved_prn: str = "") -> str:
@@ -181,9 +230,32 @@ def resolve_role(identifier: str, resolved_prn: str = "") -> str:
     prn = (resolved_prn or "").strip()
     if ident in ADMIN_EMAILS or prn in ADMIN_PRNS:
         return "admin"
-    if ident in CR_EMAILS or prn in CR_PRNS:
+    if get_cr_section(ident, prn):
         return "cr"
     return "student"
+
+
+def clean_instagram_handle(raw: str) -> str:
+    val = (raw or "").strip()
+    if not val:
+        return ""
+    val = re.sub(r"^https?://(?:www\.)?instagram\.com/", "", val, flags=re.IGNORECASE)
+    val = val.split("?", 1)[0].split("/", 1)[0].lstrip("@").strip()
+    val = re.sub(r"[^A-Za-z0-9._]", "", val)
+    return val[:40]
+
+
+def load_user_profiles() -> Dict[str, Dict[str, Any]]:
+    data = _read_json(USER_PROFILES_FILE, {})
+    return data if isinstance(data, dict) else {}
+
+
+def get_custom_profile(prn: str) -> Dict[str, str]:
+    p = load_user_profiles().get(str(prn or "").strip(), {})
+    return {
+        "bio": str(p.get("bio") or "").strip(),
+        "instagram": clean_instagram_handle(str(p.get("instagram") or "")),
+    }
 
 
 # =====================================================================
@@ -255,6 +327,20 @@ def fetch_student_pfp_base64(session: requests.Session, academic_info: dict) -> 
 
     prn_str = str(academic_info.get("studUniqueNo") or academic_info.get("prn") or "").strip()
     stud_id = str(academic_info.get("studentId") or academic_info.get("studId") or "").strip()
+
+    # 0. Try the exact full-size passport photo endpoint first
+    img_headers = {
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+        "Referer": f"{BASE_URL}{EP['profile_page']}",
+    }
+    primary_pfp_uri: Optional[str] = None
+    try:
+        primary_url = f"{BASE_URL}{EP['pfp_primary']}"
+        r_pri = session.get(primary_url, headers=img_headers, timeout=8)
+        primary_pfp_uri = _try_decode_image_response(r_pri)
+    except Exception:
+        primary_pfp_uri = None
+
     candidate_urls: List[str] = []
 
     for k, v in (academic_info or {}).items():
@@ -299,6 +385,9 @@ def fetch_student_pfp_base64(session: requests.Session, academic_info: dict) -> 
                                 candidate_urls.append(urljoin(f"{BASE_URL}/", val.lstrip("/")))
     except Exception:
         pass
+
+    if primary_pfp_uri:
+        return primary_pfp_uri, full_name
 
     try:
         chk = session.get(f"{BASE_URL}{EP['check_pfp']}", headers=AJAX_HEADERS, timeout=6)
@@ -997,8 +1086,12 @@ def _update_leaderboard_cache(sync_data: Dict[str, Any]):
         })
 
     cache = _read_json(LEADERBOARD_FILE, {})
+    rec = find_student_record("", prn) or {}
+    sec = normalize_section(rec.get("section") or prof.get("division") or "I")
     cache[prn] = {
         "prn": prn,
+        "rollNo": str(rec.get("rollNo") or ""),
+        "section": sec,
         "name": prof.get("name") or prn,
         "avatarUrl": prof.get("avatarUrl") or generate_initials_svg(prof.get("name") or prn, prn),
         "marksObtained": round(obt, 2),
@@ -1012,6 +1105,271 @@ def _update_leaderboard_cache(sync_data: Dict[str, Any]):
         "updatedLabel": datetime.now(IST).strftime("%d %b, %I:%M %p"),
     }
     _write_json(LEADERBOARD_FILE, cache)
+    _save_widget_snapshot(prn, sec, sync_data)
+
+
+
+
+# =====================================================================
+# 4B. HELPER CREDITS, BIO TITLES & SHARED NOTES ENGINE
+# =====================================================================
+def compute_helper_rankings(section: Optional[str] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    credits_db = _read_json(HELPER_CREDITS_FILE, {})
+    notes = _read_json(SHARED_NOTES_FILE, [])
+    lb = _read_json(LEADERBOARD_FILE, {})
+    wl = load_whitelist().get("students", [])
+    profiles = load_user_profiles()
+
+    target_sec = normalize_section(section) if section and section != "ALL" else None
+    wl_by_prn = {str(s.get("prn") or "").strip(): s for s in wl if s.get("prn")}
+    stats: Dict[str, Dict[str, Any]] = {}
+
+    def _student_sec(prn: str, note_sec: str = "") -> str:
+        if prn in wl_by_prn and wl_by_prn[prn].get("section"):
+            return normalize_section(wl_by_prn[prn]["section"])
+        if prn in lb and lb[prn].get("section"):
+            return normalize_section(lb[prn]["section"])
+        return normalize_section(note_sec or "I")
+
+    def _ensure(prn: str, fallback_name: str = "", fallback_avatar: str = "", note_sec: str = ""):
+        prn = str(prn or "").strip()
+        if not prn:
+            return None
+        s_sec = _student_sec(prn, note_sec)
+        if target_sec and s_sec != target_sec:
+            return None
+        if prn not in stats:
+            lb_entry = lb.get(prn, {})
+            wl_entry = wl_by_prn.get(prn, {})
+            prof_entry = profiles.get(prn, {})
+            name = lb_entry.get("name") or fallback_name or wl_entry.get("name") or prn
+            avatar = lb_entry.get("avatarUrl") or fallback_avatar or generate_initials_svg(name, prn)
+            stats[prn] = {
+                "prn": prn,
+                "rollNo": str(wl_entry.get("rollNo") or lb_entry.get("rollNo") or ""),
+                "section": s_sec,
+                "name": name,
+                "avatarUrl": avatar,
+                "bio": str(prof_entry.get("bio") or "").strip(),
+                "instagram": clean_instagram_handle(str(prof_entry.get("instagram") or "")),
+                "credits": int(credits_db.get(prn, 0) or 0),
+                "uploadsCount": 0,
+                "uniqueDownloads": 0,
+                "bioTitle": "",
+                "rank": None,
+            }
+        return stats[prn]
+
+    for prn, cr in credits_db.items():
+        if int(cr or 0) > 0:
+            _ensure(prn)
+
+    for n in notes:
+        up_prn = str(n.get("uploaderPrn") or "").strip()
+        entry = _ensure(up_prn, n.get("uploaderName") or "", n.get("uploaderAvatar") or "", n.get("section") or "I")
+        if entry:
+            entry["uploadsCount"] += 1
+            entry["uniqueDownloads"] += len(n.get("downloads") or [])
+
+    ranked = sorted(
+        stats.values(),
+        key=lambda x: (x["credits"], x["uniqueDownloads"], x["uploadsCount"], x["name"].lower()),
+        reverse=True,
+    )
+
+    by_prn: Dict[str, Dict[str, Any]] = {}
+    rank_idx = 0
+    for item in ranked:
+        if item["credits"] > 0:
+            rank_idx += 1
+            item["rank"] = rank_idx
+            if rank_idx == 1:
+                item["bioTitle"] = "Helper #1"
+            elif rank_idx <= 3:
+                item["bioTitle"] = f"Helper #{rank_idx}"
+            else:
+                item["bioTitle"] = "Helper"
+        elif item["uploadsCount"] > 0:
+            item["bioTitle"] = "Contributor"
+        by_prn[item["prn"]] = item
+
+    return ranked, by_prn
+
+
+def get_user_bio_title(prn: str, role: str = "student", section: Optional[str] = None) -> Tuple[str, int, Optional[int]]:
+    sec = normalize_section(section) if section else resolve_user_section("", prn)
+    _, by_prn = compute_helper_rankings(sec)
+    info = by_prn.get(str(prn or "").strip())
+    if info and info.get("bioTitle"):
+        return info["bioTitle"], int(info.get("credits", 0)), info.get("rank")
+    if role == "admin":
+        return "Admin", 0, None
+    if role == "cr":
+        return f"CR · {sec}", 0, None
+    return f"Sec {sec}", 0, None
+
+
+
+
+# =====================================================================
+# 4C. REAL-TIME NOTIFICATIONS (SSE + WEB PUSH) & ANDROID WIDGET ENGINE
+# =====================================================================
+def _pick_next_class(courses: List[Dict[str, Any]]) -> Dict[str, str]:
+    for c in courses:
+        nl = str(c.get("nextLecture") or "").strip()
+        if nl and nl.lower() not in ("not scheduled", "none", "-", "n/a"):
+            return {
+                "subjectCode": str(c.get("subjectCode") or "CLASS"),
+                "subjectName": str(c.get("subjectName") or "Next Class"),
+                "schedule": nl,
+            }
+    if courses:
+        c0 = courses[0]
+        return {
+            "subjectCode": str(c0.get("subjectCode") or "CLASS"),
+            "subjectName": str(c0.get("subjectName") or "No upcoming lecture"),
+            "schedule": "No upcoming class",
+        }
+    return {
+        "subjectCode": "-",
+        "subjectName": "No classes synced",
+        "schedule": "Sync in app",
+    }
+
+
+def _save_widget_snapshot(prn: str, section: str, sync_data: Dict[str, Any]):
+    prn = str(prn or "").strip()
+    if not prn or prn == "-":
+        return
+    prof = sync_data.get("profile", {})
+    ov = sync_data.get("overall", {})
+    courses = sync_data.get("courses", [])
+    asgns = sync_data.get("assignments", [])
+    pending_list = [a for a in asgns if a.get("isPending")]
+    next_asgn = pending_list[0] if pending_list else (asgns[0] if asgns else None)
+
+    snap = {
+        "prn": prn,
+        "studentName": prof.get("name") or prn,
+        "section": normalize_section(section or prof.get("section") or "I"),
+        "rollNo": str(prof.get("rollNo") or ""),
+        "attendancePct": float(ov.get("current_pct", 0) or 0),
+        "present": int(ov.get("present", 0) or 0),
+        "conducted": int(ov.get("conducted", 0) or 0),
+        "attendanceStatus": str(ov.get("status") or "safe"),
+        "safeSkips": int(ov.get("safe_skips", 0) or 0),
+        "needToAttend": int(ov.get("need_to_attend", 0) or 0),
+        "nextClass": _pick_next_class(courses),
+        "coursesCount": len(courses),
+        "assignment": {
+            "pendingCount": len(pending_list),
+            "totalCount": len(asgns),
+            "title": (next_asgn.get("title") if next_asgn else "No pending tasks"),
+            "subjectCode": (next_asgn.get("subjectCode") if next_asgn else "-"),
+            "dueDate": (next_asgn.get("dueDate") if next_asgn else "All caught up"),
+            "isPending": bool(next_asgn.get("isPending")) if next_asgn else False,
+        },
+        "updatedAt": sync_data.get("syncedAt") or datetime.now(IST).strftime("%d %b, %I:%M %p"),
+    }
+    snaps = _read_json(SYNC_SNAPSHOTS_FILE, {})
+    snaps[prn] = snap
+    _write_json(SYNC_SNAPSHOTS_FILE, snaps)
+
+
+def get_or_create_widget_token(prn: str) -> str:
+    prn = str(prn or "").strip()
+    tokens = _read_json(WIDGET_TOKENS_FILE, {})
+    for tok, p in tokens.items():
+        if str(p) == prn:
+            return tok
+    new_tok = "afw_" + secrets.token_urlsafe(24)
+    tokens[new_tok] = prn
+    _write_json(WIDGET_TOKENS_FILE, tokens)
+    return new_tok
+
+
+def _get_vapid_keys() -> Optional[Dict[str, str]]:
+    existing = _read_json(VAPID_FILE, None)
+    if isinstance(existing, dict) and existing.get("publicKey") and existing.get("privateKey"):
+        return existing
+    try:
+        from py_vapid import Vapid
+        v = Vapid()
+        v.generate_keys()
+        pub_raw = v.public_key.public_bytes(
+            encoding=__import__("cryptography.hazmat.primitives.serialization", fromlist=["Encoding"]).Encoding.X962,
+            format=__import__("cryptography.hazmat.primitives.serialization", fromlist=["PublicFormat"]).PublicFormat.UncompressedPoint,
+        )
+        pub_b64 = base64.urlsafe_b64encode(pub_raw).decode("ascii").rstrip("=")
+        priv_pem = v.private_pem().decode("utf-8")
+        keys = {"publicKey": pub_b64, "privateKey": priv_pem}
+        _write_json(VAPID_FILE, keys)
+        return keys
+    except Exception:
+        return None
+
+
+def _send_web_push_to_section(section: str, title: str, body: str, url: str = "/dashboard"):
+    keys = _get_vapid_keys()
+    if not keys:
+        return
+    try:
+        from pywebpush import webpush, WebPushException
+    except Exception:
+        return
+
+    subs = _read_json(PUSH_SUBS_FILE, [])
+    if not subs:
+        return
+    sec_norm = "ALL" if str(section).upper() == "ALL" else normalize_section(section)
+    payload = json.dumps({"title": title, "body": body, "url": url, "icon": "/icon-192.png"})
+    stale_endpoints = set()
+
+    for s in subs:
+        s_sec = normalize_section(s.get("section") or "I")
+        if sec_norm != "ALL" and s_sec != sec_norm:
+            continue
+        sub_info = s.get("subscription")
+        if not isinstance(sub_info, dict) or not sub_info.get("endpoint"):
+            continue
+        try:
+            webpush(
+                subscription_info=sub_info,
+                data=payload,
+                vapid_private_key=keys["privateKey"],
+                vapid_claims={"sub": "mailto:admin@ashfire.local"},
+                ttl=3600,
+            )
+        except WebPushException as ex:
+            status = getattr(getattr(ex, "response", None), "status_code", None)
+            if status in (404, 410):
+                stale_endpoints.add(sub_info["endpoint"])
+        except Exception:
+            continue
+
+    if stale_endpoints:
+        cleaned = [s for s in subs if (s.get("subscription") or {}).get("endpoint") not in stale_endpoints]
+        _write_json(PUSH_SUBS_FILE, cleaned)
+
+
+def broadcast_announcement_event(item: Dict[str, Any]):
+    sec_norm = "ALL" if str(item.get("section") or "").upper() == "ALL" else normalize_section(item.get("section") or "I")
+    msg = json.dumps({"type": "announcement", "item": item}, ensure_ascii=False)
+    with _SSE_LOCK:
+        for sub in list(_SSE_SUBSCRIBERS):
+            if sec_norm == "ALL" or sub["role"] == "admin" or sub["section"] == sec_norm:
+                try:
+                    sub["loop"].call_soon_threadsafe(sub["queue"].put_nowait, msg)
+                except Exception:
+                    pass
+    # Fire background Web Push in a daemon thread so API response stays instant
+    title = f"Announcement: {item.get('title', 'Update')}"
+    body = f"{item.get('message', '')} — {item.get('author', 'CR')}"
+    threading.Thread(
+        target=_send_web_push_to_section,
+        args=(sec_norm, title, body, "/dashboard"),
+        daemon=True,
+    ).start()
 
 
 # =====================================================================
@@ -1051,6 +1409,7 @@ class AnnouncementReq(BaseModel):
     title: str
     message: str
     priority: str = "normal"
+    section: Optional[str] = None
 
 
 class CrAssignmentReq(BaseModel):
@@ -1059,12 +1418,31 @@ class CrAssignmentReq(BaseModel):
     dueDate: str
     downloadUrl: str
     notes: str = ""
+    section: Optional[str] = None
 
 
 class WhitelistAddReq(BaseModel):
     prn: str = ""
     email: str = ""
     name: str = ""
+    rollNo: str = ""
+    section: Optional[str] = None
+
+
+class SectionCrReq(BaseModel):
+    section: str
+    prn: str = ""
+    email: str = ""
+    name: str = ""
+
+
+class ProfileUpdateReq(BaseModel):
+    bio: str = ""
+    instagram: str = ""
+
+
+class PushSubReq(BaseModel):
+    subscription: Dict[str, Any]
 
 
 class FilesReq(BaseModel):
@@ -1073,9 +1451,36 @@ class FilesReq(BaseModel):
     subjectwiseStudentId: Optional[str] = None
 
 
+class NoteUploadReq(BaseModel):
+    title: str
+    subject: str
+    category: str = "Notes"
+    notes: str = ""
+    fileName: str
+    mimeType: str = "application/octet-stream"
+    dataBase64: str
+
+
 # =====================================================================
 # 6. PORTAL API ROUTES
 # =====================================================================
+def _filter_by_section(items: List[Dict[str, Any]], section: str) -> List[Dict[str, Any]]:
+    sec = normalize_section(section)
+    out = []
+    for it in items:
+        it_sec = str(it.get("section") or "I").strip()
+        if it_sec == "ALL" or normalize_section(it_sec) == sec:
+            out.append(it)
+    return out
+
+
+def _effective_section(user: Dict[str, Any], requested: Optional[str] = None) -> str:
+    if user["role"] == "admin" and requested:
+        req = requested.strip()
+        return "ALL" if req.upper() == "ALL" else normalize_section(req)
+    return normalize_section(user.get("section") or "I")
+
+
 @app.post("/api/portal/login")
 def portal_login(req: LoginReq):
     u_in = req.username.strip()
@@ -1089,20 +1494,29 @@ def portal_login(req: LoginReq):
     if not is_whitelisted(u_in, prn):
         raise HTTPException(
             status_code=403,
-            detail="Access is restricted to Section I students only. Ask your CR or Admin to add you.",
+            detail="Access is restricted to authorized roll-list students. Ask your CR or Admin to add you.",
         )
 
     role = resolve_role(u_in, prn)
     if req.portalMode == "cr" and role not in ("cr", "admin"):
-        raise HTTPException(status_code=403, detail="Only the authorized CR can sign into the CR Portal.")
+        raise HTTPException(status_code=403, detail="Only an Admin-assigned Class Representative can sign into the CR Portal.")
     if req.portalMode == "admin" and role != "admin":
         raise HTTPException(status_code=403, detail="Only the authorized Admin can sign into the Admin Portal.")
 
+    rec = find_student_record(u_in, prn) or {}
+    cr_sec = get_cr_section(u_in, prn)
+    user_sec = cr_sec or resolve_user_section(u_in, prn, sync_data["profile"].get("division", ""))
+    roll_no = str(rec.get("rollNo") or "")
+
+    sync_data["profile"]["section"] = user_sec
+    sync_data["profile"]["rollNo"] = roll_no
     _update_leaderboard_cache(sync_data)
 
     tok = secrets.token_urlsafe(36)
     _PORTAL_SESSIONS[tok] = {
         "prn": prn,
+        "rollNo": roll_no,
+        "section": user_sec,
         "loginId": u_in,
         "password": pwd,
         "name": name,
@@ -1115,58 +1529,294 @@ def portal_login(req: LoginReq):
     return {
         "token": tok,
         "role": role,
+        "section": user_sec,
+        "rollNo": roll_no,
         "redirect": redirect_map.get(req.portalMode, "/dashboard"),
         "syncData": sync_data,
-        "announcements": _read_json(ANNOUNCEMENTS_FILE, []),
-        "crAssignments": _read_json(CR_ASSIGNMENTS_FILE, []),
+        "subjects": DEFAULT_SUBJECTS,
+        "announcements": _filter_by_section(_read_json(ANNOUNCEMENTS_FILE, []), user_sec),
+        "crAssignments": _filter_by_section(_read_json(CR_ASSIGNMENTS_FILE, []), user_sec),
     }
 
 
 @app.post("/api/portal/sync")
 def portal_resync(user: Dict[str, Any] = Depends(require_user)):
     sync_data = sync_student_account(user["loginId"], user["password"], 75.0)
+    sync_data["profile"]["section"] = user["section"]
+    sync_data["profile"]["rollNo"] = user.get("rollNo", "")
     _update_leaderboard_cache(sync_data)
     return {
         "ok": True,
+        "section": user["section"],
+        "rollNo": user.get("rollNo", ""),
         "syncData": sync_data,
-        "announcements": _read_json(ANNOUNCEMENTS_FILE, []),
-        "crAssignments": _read_json(CR_ASSIGNMENTS_FILE, []),
+        "subjects": DEFAULT_SUBJECTS,
+        "announcements": _filter_by_section(_read_json(ANNOUNCEMENTS_FILE, []), user["section"]),
+        "crAssignments": _filter_by_section(_read_json(CR_ASSIGNMENTS_FILE, []), user["section"]),
     }
 
 
 @app.get("/api/portal/feed")
-def portal_feed(user: Dict[str, Any] = Depends(require_user)):
+def portal_feed(
+    section: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    eff_sec = _effective_section(user, section)
+    bio_title, helper_credits, helper_rank = get_user_bio_title(user["prn"], user["role"], user["section"])
+    custom = get_custom_profile(user["prn"])
+    anns = _read_json(ANNOUNCEMENTS_FILE, [])
+    cr_asgns = _read_json(CR_ASSIGNMENTS_FILE, [])
+    if eff_sec != "ALL":
+        anns = _filter_by_section(anns, eff_sec)
+        cr_asgns = _filter_by_section(cr_asgns, eff_sec)
     return {
-        "user": {k: user[k] for k in ("prn", "name", "role", "avatarUrl")},
-        "announcements": _read_json(ANNOUNCEMENTS_FILE, []),
-        "crAssignments": _read_json(CR_ASSIGNMENTS_FILE, []),
+        "user": {
+            **{k: user[k] for k in ("prn", "rollNo", "section", "name", "role", "avatarUrl")},
+            "bioTitle": bio_title,
+            "helperCredits": helper_credits,
+            "helperRank": helper_rank,
+            "bio": custom["bio"],
+            "instagram": custom["instagram"],
+        },
+        "section": eff_sec,
+        "sections": load_whitelist().get("sections", []) if user["role"] == "admin" else [user["section"]],
+        "subjects": DEFAULT_SUBJECTS,
+        "announcements": anns,
+        "crAssignments": cr_asgns,
     }
 
 
 @app.get("/api/portal/leaderboard")
-def portal_leaderboard(user: Dict[str, Any] = Depends(require_user)):
+def portal_leaderboard(
+    section: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    eff_sec = _effective_section(user, section)
     cache = _read_json(LEADERBOARD_FILE, {})
-    entries = list(cache.values())
-    subjects_map: Dict[str, str] = {}
-    for e in entries:
+    helpers, helper_by_prn = compute_helper_rankings(None if eff_sec == "ALL" else eff_sec)
+    profiles = load_user_profiles()
+
+    entries = []
+    subjects_map: Dict[str, str] = {s["code"]: s["name"] for s in DEFAULT_SUBJECTS}
+    for e in cache.values():
+        prn = str(e.get("prn") or "").strip()
+        e_sec = normalize_section(e.get("section") or resolve_user_section("", prn))
+        if eff_sec != "ALL" and e_sec != eff_sec:
+            continue
+        h = helper_by_prn.get(prn, {})
+        prof = profiles.get(prn, {})
+        rec = find_student_record("", prn) or {}
+        enriched = {
+            **e,
+            "section": e_sec,
+            "rollNo": str(rec.get("rollNo") or e.get("rollNo") or ""),
+            "helperCredits": int(h.get("credits", 0)),
+            "bioTitle": h.get("bioTitle") or "",
+            "bio": str(prof.get("bio") or "").strip(),
+            "instagram": clean_instagram_handle(str(prof.get("instagram") or "")),
+        }
+        entries.append(enriched)
         for s in e.get("subjects", []):
             subjects_map[s["subjectCode"]] = s["subjectName"]
     entries.sort(key=lambda x: (x["marksPct"], x["marksObtained"], x["attendancePct"]), reverse=True)
     return {
+        "section": eff_sec,
+        "sections": load_whitelist().get("sections", []) if user["role"] == "admin" else [user["section"]],
         "entries": entries,
+        "helpers": helpers,
         "subjects": [{"code": k, "name": v} for k, v in subjects_map.items()],
         "totalSynced": len(entries),
     }
 
 
+@app.get("/api/portal/people")
+def portal_people(
+    section: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    eff_sec = _effective_section(user, section)
+    wl_data = load_whitelist()
+    wl = wl_data.get("students", [])
+    lb = _read_json(LEADERBOARD_FILE, {})
+    profiles = load_user_profiles()
+    _, helper_by_prn = compute_helper_rankings(None if eff_sec == "ALL" else eff_sec)
+
+    people_map: Dict[str, Dict[str, Any]] = {}
+    for s in wl:
+        s_sec = normalize_section(s.get("section") or "I")
+        if eff_sec != "ALL" and s_sec != eff_sec:
+            continue
+        prn = str(s.get("prn") or "").strip()
+        email = str(s.get("email") or "").strip().lower()
+        key = prn or email
+        if not key:
+            continue
+        lb_e = lb.get(prn, {})
+        h_e = helper_by_prn.get(prn, {})
+        prof = profiles.get(prn, {})
+        role = resolve_role(email, prn)
+        name = lb_e.get("name") or s.get("name") or prn or email
+        bio_title = h_e.get("bioTitle") or ("Admin" if role == "admin" else (f"CR · {s_sec}" if role == "cr" else f"Sec {s_sec}"))
+        people_map[key] = {
+            "rollNo": str(s.get("rollNo") or ""),
+            "prn": prn or "-",
+            "section": s_sec,
+            "name": name,
+            "role": role,
+            "bioTitle": bio_title,
+            "bio": str(prof.get("bio") or "").strip(),
+            "instagram": clean_instagram_handle(str(prof.get("instagram") or "")),
+            "helperCredits": int(h_e.get("credits", 0)),
+            "helperRank": h_e.get("rank"),
+            "uploadsCount": int(h_e.get("uploadsCount", 0)),
+            "synced": bool(lb_e),
+            "avatarUrl": lb_e.get("avatarUrl") or generate_initials_svg(name, prn),
+        }
+
+    def _roll_sort(item: Dict[str, Any]):
+        r = item.get("rollNo") or ""
+        rnum = int(r) if r.isdigit() else 999999
+        return (-item["helperCredits"], rnum, item["name"].lower())
+
+    people = sorted(people_map.values(), key=_roll_sort)
+    return {
+        "section": eff_sec,
+        "sections": wl_data.get("sections", []) if user["role"] == "admin" else [user["section"]],
+        "people": people,
+        "total": len(people),
+    }
+
+
+def _build_profile_payload(target_prn: str, viewer: Dict[str, Any]) -> Dict[str, Any]:
+    prn = str(target_prn or "").strip()
+    rec = find_student_record("", prn) or {}
+    lb = _read_json(LEADERBOARD_FILE, {}).get(prn, {})
+    sec = normalize_section(rec.get("section") or lb.get("section") or "I")
+
+    if viewer["role"] != "admin" and sec != normalize_section(viewer["section"]):
+        raise HTTPException(status_code=403, detail="You can only view profiles in your own section.")
+
+    role = resolve_role(rec.get("email", ""), prn)
+    bio_title, helper_credits, helper_rank = get_user_bio_title(prn, role, sec)
+    custom = get_custom_profile(prn)
+    name = lb.get("name") or rec.get("name") or (viewer["name"] if prn == viewer["prn"] else prn)
+    avatar = lb.get("avatarUrl") or (viewer.get("avatarUrl") if prn == viewer["prn"] else "") or generate_initials_svg(name, prn)
+
+    all_notes = _read_json(SHARED_NOTES_FILE, [])
+    user_notes = [
+        {
+            "id": n["id"],
+            "title": n.get("title") or "Shared Note",
+            "subject": n.get("subject") or "General",
+            "category": n.get("category") or "Notes",
+            "fileName": n.get("fileName") or "file",
+            "downloadCount": len(n.get("downloads") or []),
+            "createdAt": n.get("createdAt") or "",
+        }
+        for n in all_notes
+        if str(n.get("uploaderPrn") or "").strip() == prn
+    ]
+
+    return {
+        "prn": prn,
+        "rollNo": str(rec.get("rollNo") or ""),
+        "section": sec,
+        "name": name,
+        "role": role,
+        "avatarUrl": avatar,
+        "bioTitle": bio_title,
+        "helperCredits": helper_credits,
+        "helperRank": helper_rank,
+        "bio": custom["bio"],
+        "instagram": custom["instagram"],
+        "isSelf": prn == str(viewer["prn"]).strip(),
+        "uploads": user_notes,
+        "uploadsCount": len(user_notes),
+    }
+
+
+@app.get("/api/profile")
+def get_my_profile(user: Dict[str, Any] = Depends(require_user)):
+    return _build_profile_payload(user["prn"], user)
+
+
+@app.get("/api/profile/{prn}")
+def get_other_profile(prn: str, user: Dict[str, Any] = Depends(require_user)):
+    return _build_profile_payload(prn, user)
+
+
+@app.post("/api/profile")
+def update_my_profile(req: ProfileUpdateReq, user: Dict[str, Any] = Depends(require_user)):
+    prn = str(user["prn"]).strip()
+    bio = " ".join(req.bio.strip().split())[:180]
+    insta = clean_instagram_handle(req.instagram)
+    profiles = load_user_profiles()
+    profiles[prn] = {
+        "bio": bio,
+        "instagram": insta,
+        "updatedAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
+    }
+    _write_json(USER_PROFILES_FILE, profiles)
+    return {"ok": True, "profile": _build_profile_payload(prn, user)}
+
+
+def _looks_like_binary_doc(content: bytes) -> bool:
+    if not content:
+        return False
+    return (
+        content.startswith(b"%PDF")
+        or content.startswith(b"PK\x03\x04")
+        or content.startswith(b"\xd0\xcf\x11\xe0")
+        or content.startswith(b"\xff\xd8\xff")
+        or content.startswith(b"\x89PNG")
+        or content.startswith(b"GIF8")
+    )
+
+
+def _fresh_upstream_from_portal(authorization: Optional[str]) -> Optional[requests.Session]:
+    if not authorization or not authorization.startswith("Bearer "):
+        return None
+    tok = authorization.split(" ", 1)[1].strip()
+    u = _PORTAL_SESSIONS.get(tok)
+    if not u or u["expires"] < time.time():
+        return None
+    try:
+        s = requests.Session()
+        s.headers.update({
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
+            "Referer": f"{BASE_URL}{EP['login_page']}",
+            "Origin": BASE_URL,
+        })
+        s.get(f"{BASE_URL}{EP['login_page']}", timeout=10)
+        s.post(
+            f"{BASE_URL}{EP['login_post']}",
+            data={"j_username": u["loginId"], "j_password": u["password"]},
+            allow_redirects=True,
+            timeout=12,
+        )
+        return s
+    except Exception:
+        return None
+
+
 @app.post("/api/assignment/files")
-def assignment_files(req: FilesReq, x_session: Optional[str] = Header(default=None)):
-    session = _get_upstream_session(x_session)
+def assignment_files(
+    req: FilesReq,
+    x_session: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
+    try:
+        session = _get_upstream_session(x_session)
+    except HTTPException:
+        session = _fresh_upstream_from_portal(authorization)
+        if not session:
+            raise HTTPException(status_code=401, detail="Sync session expired. Please click Sync.")
+
     schema_id = req.schemaId.strip()
     if not re.fullmatch(r"[0-9A-Za-z]{8,64}", schema_id):
         raise HTTPException(status_code=400, detail="Invalid assignment ID.")
 
-    # 1. Faculty shared files
+    # 1. Faculty shared files (ERP documentDownload.json uses type=TEXT)
     r = session.post(
         f"{BASE_URL}{EP['attachments']}",
         data={"evaluationSchemaId": schema_id},
@@ -1174,17 +1824,23 @@ def assignment_files(req: FilesReq, x_session: Optional[str] = Header(default=No
         timeout=15,
     )
     rows = r.json() if r.status_code == 200 else []
-    files = [
-        {
-            "documentId": f.get("documentId"),
-            "fileName": f.get("fileName") or "file",
-            "fileType": f.get("fileType") or "TEXT",
-        }
-        for f in find_items(rows)
-        if isinstance(f, dict) and f.get("documentId") is not None
-    ]
+    files = []
+    for f in find_items(rows):
+        if not isinstance(f, dict):
+            continue
+        doc_id = f.get("documentId") or f.get("id") or f.get("docId")
+        if doc_id is None:
+            continue
+        alt_id = f.get("eDocId") or f.get("id") or ""
+        files.append({
+            "documentId": doc_id,
+            "altId": str(alt_id) if alt_id and str(alt_id) != str(doc_id) else "",
+            "fileName": f.get("fileName") or f.get("name") or "file",
+            "fileType": "TEXT",
+            "rawType": f.get("documentType") or f.get("fileType") or "",
+        })
 
-    # 2. Student submitted files
+    # 2. Student submitted files (ERP documentDownload.json uses type=UPLOADED)
     submissions = []
     if req.studentCoursedataId and req.subjectwiseStudentId and EP.get("student_submissions"):
         try:
@@ -1199,17 +1855,15 @@ def assignment_files(req: FilesReq, x_session: Optional[str] = Header(default=No
                 timeout=15,
             )
             s_rows = rs.json() if rs.status_code == 200 else []
-            submissions = [
-                {
-                    "documentId": s.get("documentId"),
-                    "eDocId": s.get("eDocId") or "",
-                    "fileName": s.get("name") or "submission",
-                    "fileType": s.get("documentType") or "UPLOADED",
-                    "ext": s.get("type") or "",
-                }
-                for s in find_items(s_rows)
-                if isinstance(s, dict) and s.get("documentId") is not None
-            ]
+            for s in find_items(s_rows):
+                if isinstance(s, dict) and s.get("documentId") is not None:
+                    submissions.append({
+                        "documentId": s.get("documentId"),
+                        "altId": s.get("eDocId") or "",
+                        "fileName": s.get("name") or "submission",
+                        "fileType": s.get("documentType") or "UPLOADED",
+                        "rawType": s.get("type") or "",
+                    })
         except Exception:
             submissions = []
 
@@ -1221,37 +1875,250 @@ def assignment_download(
     doc_id: str = Query(..., alias="id"),
     file_type: str = Query("", alias="type"),
     name: str = Query("file"),
+    alt_id: str = Query("", alias="altId"),
     x_session: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
 ):
-    session = _get_upstream_session(x_session)
+    try:
+        session = _get_upstream_session(x_session)
+    except HTTPException:
+        session = _fresh_upstream_from_portal(authorization)
+        if not session:
+            raise HTTPException(status_code=401, detail="Sync session expired. Please click Sync.")
+
+    candidate_ids = [i for i in dict.fromkeys([doc_id.strip(), alt_id.strip()]) if i]
+    candidate_types = list(dict.fromkeys([t for t in (file_type, "TEXT", "UPLOADED", "") if t is not None]))
+    dl_headers = {
+        "Referer": AJAX_HEADERS["Referer"],
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,application/pdf,*/*;q=0.8",
+    }
+
+    last_diag = ""
     for path in EP.get("download_paths", []):
-        try:
-            r = session.get(
-                f"{BASE_URL}/{path.lstrip('/')}",
-                params={"id": doc_id, "type": file_type, "name": name},
-                headers={"Referer": AJAX_HEADERS["Referer"], "Accept": "*/*"},
-                timeout=60,
-            )
-            ctype = r.headers.get("Content-Type", "")
-            disp = r.headers.get("Content-Disposition", "")
-            if r.status_code == 200 and len(r.content) > 0 and ("attachment" in disp.lower() or "text/html" not in ctype.lower()):
-                safe = re.sub(r'[\x00-\x1f\\/:*?"<>|]', "_", name).strip() or "file"
-                return Response(
-                    content=r.content,
-                    media_type=ctype or "application/octet-stream",
-                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(safe)}"},
+        base_ep = f"{BASE_URL}/{path.lstrip('/')}"
+        for cid in candidate_ids:
+            for ftype in candidate_types:
+                # Try %20-encoded URL first (matches browser link behavior for spaces in filenames),
+                # then fall back to standard requests params (+ encoding).
+                url_pct20 = (
+                    f"{base_ep}?id={quote(cid, safe='')}"
+                    f"&type={quote(ftype, safe='')}"
+                    f"&name={quote(name, safe='')}"
                 )
-        except requests.RequestException:
+                attempts = [
+                    (url_pct20, None),
+                    (base_ep, {"id": cid, "type": ftype, "name": name}),
+                ]
+                for target_url, qparams in attempts:
+                    try:
+                        r = session.get(
+                            target_url,
+                            params=qparams,
+                            headers=dl_headers,
+                            allow_redirects=True,
+                            timeout=60,
+                        )
+                        ctype = (r.headers.get("Content-Type") or "").lower()
+                        disp = (r.headers.get("Content-Disposition") or "").lower()
+                        content = r.content or b""
+                        is_bin = _looks_like_binary_doc(content)
+                        is_error_page = (
+                            not is_bin
+                            and (
+                                "text/html" in ctype
+                                or "application/json" in ctype
+                                or content.lstrip()[:15].lower().startswith((b"<!doctype", b"<html"))
+                            )
+                        )
+                        if r.status_code == 200 and len(content) > 0 and (is_bin or "attachment" in disp or not is_error_page):
+                            safe = re.sub(r'[\x00-\x1f\\/:*?"<>|]', "_", name).strip() or "file"
+                            out_mime = "application/pdf" if content.startswith(b"%PDF") else (r.headers.get("Content-Type") or "application/octet-stream")
+                            return Response(
+                                content=content,
+                                media_type=out_mime,
+                                headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(safe)}"},
+                            )
+                        last_diag = f"{path} id={cid} type={ftype} status={r.status_code} ctype={ctype} len={len(content)}"
+                    except requests.RequestException as ex:
+                        last_diag = str(ex)
+                        continue
+    print(f"[Download failed] {last_diag}", flush=True)
+    raise HTTPException(status_code=502, detail=f"Could not download attachment ({last_diag or 'upstream error'}).")
+
+
+# --- SHARED NOTES & HELPER CREDITS ROUTES ---
+@app.get("/api/notes")
+def list_shared_notes(
+    section: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(require_user),
+):
+    eff_sec = _effective_section(user, section)
+    notes = _read_json(SHARED_NOTES_FILE, [])
+    _, helper_by_prn = compute_helper_rankings(None if eff_sec == "ALL" else eff_sec)
+    my_prn = str(user["prn"]).strip()
+    is_mod = user["role"] in ("cr", "admin")
+
+    result = []
+    for n in notes:
+        n_sec = normalize_section(n.get("section") or "I")
+        if eff_sec != "ALL" and n_sec != eff_sec:
             continue
-    raise HTTPException(status_code=502, detail="Could not download attachment.")
+        up_prn = str(n.get("uploaderPrn") or "").strip()
+        h = helper_by_prn.get(up_prn, {})
+        dls = n.get("downloads") or []
+        is_owner = (up_prn == my_prn)
+        already_dl = any(str(d.get("prn") or "").strip() == my_prn for d in dls)
+        result.append({
+            "id": n["id"],
+            "section": n_sec,
+            "title": n.get("title") or "Shared Note",
+            "subject": n.get("subject") or "General",
+            "category": n.get("category") or "Notes",
+            "notes": n.get("notes") or "",
+            "fileName": n.get("fileName") or "file",
+            "fileSize": n.get("fileSize") or 0,
+            "uploaderPrn": up_prn,
+            "uploaderName": n.get("uploaderName") or up_prn,
+            "uploaderAvatar": n.get("uploaderAvatar") or generate_initials_svg(n.get("uploaderName") or up_prn, up_prn),
+            "uploaderBioTitle": h.get("bioTitle") or "Contributor",
+            "uploaderCredits": int(h.get("credits", 0)),
+            "createdAt": n.get("createdAt") or "",
+            "downloadCount": len(dls),
+            "isOwner": is_owner,
+            "canDelete": is_owner or is_mod,
+            "alreadyDownloaded": already_dl,
+            "downloaders": dls if (is_owner or is_mod) else [],
+        })
+    return {
+        "section": eff_sec,
+        "sections": load_whitelist().get("sections", []) if user["role"] == "admin" else [user["section"]],
+        "subjects": DEFAULT_SUBJECTS,
+        "notes": result,
+    }
+
+
+@app.post("/api/notes/upload")
+def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(require_user)):
+    raw_b64 = req.dataBase64.strip()
+    if "," in raw_b64 and raw_b64.lower().startswith("data:"):
+        raw_b64 = raw_b64.split(",", 1)[1]
+    try:
+        file_bytes = base64.b64decode(raw_b64)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid file data.")
+
+    if len(file_bytes) == 0:
+        raise HTTPException(status_code=400, detail="File is empty.")
+    if len(file_bytes) > 20 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File too large (max 20 MB).")
+
+    note_id = uuid.uuid4().hex[:10]
+    safe_name = re.sub(r'[\x00-\x1f\\/:*?"<>|]', "_", req.fileName.strip() or "note.pdf")
+    stored_name = f"{note_id}_{safe_name}"
+    (UPLOADS_DIR / stored_name).write_bytes(file_bytes)
+
+    item = {
+        "id": note_id,
+        "section": normalize_section(user["section"]),
+        "title": req.title.strip() or safe_name,
+        "subject": req.subject.strip() or "General",
+        "category": req.category.strip() or "Notes",
+        "notes": req.notes.strip(),
+        "fileName": safe_name,
+        "storedName": stored_name,
+        "mimeType": req.mimeType or "application/octet-stream",
+        "fileSize": len(file_bytes),
+        "uploaderPrn": str(user["prn"]).strip(),
+        "uploaderName": user["name"],
+        "uploaderAvatar": user.get("avatarUrl") or "",
+        "createdAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
+        "downloads": [],
+    }
+    notes = _read_json(SHARED_NOTES_FILE, [])
+    notes.insert(0, item)
+    _write_json(SHARED_NOTES_FILE, notes)
+    return {"ok": True, "id": note_id}
+
+
+@app.get("/api/notes/download/{note_id}")
+def download_shared_note(note_id: str, user: Dict[str, Any] = Depends(require_user)):
+    notes = _read_json(SHARED_NOTES_FILE, [])
+    target = next((n for n in notes if n.get("id") == note_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Shared file not found.")
+
+    n_sec = normalize_section(target.get("section") or "I")
+    if user["role"] != "admin" and n_sec != normalize_section(user["section"]):
+        raise HTTPException(status_code=403, detail="You can only download notes from your own section.")
+
+    fpath = UPLOADS_DIR / target.get("storedName", "")
+    if not fpath.exists():
+        raise HTTPException(status_code=404, detail="File missing on server.")
+
+    my_prn = str(user["prn"]).strip()
+    up_prn = str(target.get("uploaderPrn") or "").strip()
+    awarded = False
+
+    if my_prn and up_prn:
+        dls = target.setdefault("downloads", [])
+        if not any(str(d.get("prn") or "").strip() == my_prn for d in dls):
+            dls.append({
+                "prn": my_prn,
+                "name": user["name"],
+                "downloadedAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
+            })
+            _write_json(SHARED_NOTES_FILE, notes)
+
+            credits_db = _read_json(HELPER_CREDITS_FILE, {})
+            credits_db[up_prn] = int(credits_db.get(up_prn, 0) or 0) + 5
+            _write_json(HELPER_CREDITS_FILE, credits_db)
+            awarded = True
+
+    safe = re.sub(r'[\x00-\x1f\\/:*?"<>|]', "_", target.get("fileName") or "file").strip() or "file"
+    return Response(
+        content=fpath.read_bytes(),
+        media_type=target.get("mimeType") or "application/octet-stream",
+        headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quote(safe)}",
+            "X-Helper-Credit-Awarded": "5" if awarded else "0",
+        },
+    )
+
+
+@app.delete("/api/notes/{note_id}")
+def delete_shared_note(note_id: str, user: Dict[str, Any] = Depends(require_user)):
+    notes = _read_json(SHARED_NOTES_FILE, [])
+    target = next((n for n in notes if n.get("id") == note_id), None)
+    if not target:
+        raise HTTPException(status_code=404, detail="Not found.")
+    n_sec = normalize_section(target.get("section") or "I")
+    is_owner = str(target.get("uploaderPrn") or "").strip() == str(user["prn"]).strip()
+    is_sec_cr = user["role"] == "cr" and n_sec == normalize_section(user["section"])
+    if not is_owner and not is_sec_cr and user["role"] != "admin":
+        raise HTTPException(status_code=403, detail="Only the uploader, section CR, or Admin can delete this.")
+    fpath = UPLOADS_DIR / target.get("storedName", "")
+    if fpath.exists():
+        try:
+            fpath.unlink()
+        except Exception:
+            pass
+    notes = [n for n in notes if n.get("id") != note_id]
+    _write_json(SHARED_NOTES_FILE, notes)
+    return {"ok": True}
 
 
 # --- CR & ADMIN ROUTES ---
 @app.post("/api/cr/announcements")
 def create_announcement(req: AnnouncementReq, user: Dict[str, Any] = Depends(require_cr_or_admin)):
+    target_sec = (
+        ("ALL" if (req.section or "").strip().upper() == "ALL" else normalize_section(req.section))
+        if user["role"] == "admin" and req.section
+        else normalize_section(user["section"])
+    )
     items = _read_json(ANNOUNCEMENTS_FILE, [])
     item = {
         "id": uuid.uuid4().hex[:8],
+        "section": target_sec,
         "title": req.title.strip(),
         "message": req.message.strip(),
         "priority": req.priority,
@@ -1260,22 +2127,33 @@ def create_announcement(req: AnnouncementReq, user: Dict[str, Any] = Depends(req
         "createdAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
     }
     items.insert(0, item)
-    _write_json(ANNOUNCEMENTS_FILE, items[:60])
-    return {"ok": True, "item": item, "announcements": items}
+    _write_json(ANNOUNCEMENTS_FILE, items[:120])
+    broadcast_announcement_event(item)
+    return {"ok": True, "item": item, "announcements": _filter_by_section(items, user["section"]) if user["role"] != "admin" else items}
 
 
 @app.delete("/api/cr/announcements/{item_id}")
 def delete_announcement(item_id: str, user: Dict[str, Any] = Depends(require_cr_or_admin)):
-    items = [i for i in _read_json(ANNOUNCEMENTS_FILE, []) if i.get("id") != item_id]
+    items = _read_json(ANNOUNCEMENTS_FILE, [])
+    target = next((i for i in items if i.get("id") == item_id), None)
+    if target and user["role"] != "admin" and normalize_section(target.get("section") or "I") != normalize_section(user["section"]):
+        raise HTTPException(status_code=403, detail="You can only delete announcements in your own section.")
+    items = [i for i in items if i.get("id") != item_id]
     _write_json(ANNOUNCEMENTS_FILE, items)
     return {"ok": True, "announcements": items}
 
 
 @app.post("/api/cr/assignments")
 def create_cr_assignment(req: CrAssignmentReq, user: Dict[str, Any] = Depends(require_cr_or_admin)):
+    target_sec = (
+        ("ALL" if (req.section or "").strip().upper() == "ALL" else normalize_section(req.section))
+        if user["role"] == "admin" and req.section
+        else normalize_section(user["section"])
+    )
     items = _read_json(CR_ASSIGNMENTS_FILE, [])
     item = {
         "id": uuid.uuid4().hex[:8],
+        "section": target_sec,
         "title": req.title.strip(),
         "subject": req.subject.strip(),
         "dueDate": req.dueDate.strip(),
@@ -1285,20 +2163,32 @@ def create_cr_assignment(req: CrAssignmentReq, user: Dict[str, Any] = Depends(re
         "createdAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
     }
     items.insert(0, item)
-    _write_json(CR_ASSIGNMENTS_FILE, items[:100])
-    return {"ok": True, "item": item, "crAssignments": items}
+    _write_json(CR_ASSIGNMENTS_FILE, items[:150])
+    return {"ok": True, "item": item, "crAssignments": _filter_by_section(items, user["section"]) if user["role"] != "admin" else items}
 
 
 @app.delete("/api/cr/assignments/{item_id}")
 def delete_cr_assignment(item_id: str, user: Dict[str, Any] = Depends(require_cr_or_admin)):
-    items = [i for i in _read_json(CR_ASSIGNMENTS_FILE, []) if i.get("id") != item_id]
+    items = _read_json(CR_ASSIGNMENTS_FILE, [])
+    target = next((i for i in items if i.get("id") == item_id), None)
+    if target and user["role"] != "admin" and normalize_section(target.get("section") or "I") != normalize_section(user["section"]):
+        raise HTTPException(status_code=403, detail="You can only delete assignments in your own section.")
+    items = [i for i in items if i.get("id") != item_id]
     _write_json(CR_ASSIGNMENTS_FILE, items)
     return {"ok": True, "crAssignments": items}
 
 
 @app.get("/api/cr/whitelist")
-def get_whitelist(user: Dict[str, Any] = Depends(require_cr_or_admin)):
-    return load_whitelist()
+def get_whitelist(
+    section: Optional[str] = Query(default=None),
+    user: Dict[str, Any] = Depends(require_cr_or_admin),
+):
+    wl = load_whitelist()
+    eff_sec = _effective_section(user, section)
+    students = wl.get("students", [])
+    if eff_sec != "ALL":
+        students = [s for s in students if normalize_section(s.get("section") or "I") == eff_sec]
+    return {"section": eff_sec, "sections": wl.get("sections", []), "students": students}
 
 
 @app.post("/api/cr/whitelist")
@@ -1306,17 +2196,31 @@ def add_to_whitelist(req: WhitelistAddReq, user: Dict[str, Any] = Depends(requir
     prn = req.prn.strip()
     email = req.email.strip().lower()
     name = req.name.strip() or prn or email
+    roll_no = req.rollNo.strip()
+    target_sec = (
+        normalize_section(req.section)
+        if user["role"] == "admin" and req.section
+        else normalize_section(user["section"])
+    )
     if not prn and not email:
-        raise HTTPException(status_code=400, detail="Provide at least a Student ID or Email.")
+        raise HTTPException(status_code=400, detail="Provide at least a Student PRN or Email.")
     wl = load_whitelist()
     exists = any(
         (prn and s.get("prn") == prn) or (email and s.get("email", "").lower() == email)
         for s in wl["students"]
     )
     if not exists:
-        wl["students"].append({"prn": prn, "email": email, "name": name})
+        wl["students"].append({
+            "rollNo": roll_no,
+            "prn": prn,
+            "email": email,
+            "name": name,
+            "section": target_sec,
+        })
+        if target_sec not in wl["sections"]:
+            wl["sections"].append(target_sec)
         _write_json(WHITELIST_FILE, wl)
-    return {"ok": True, "students": wl["students"]}
+    return {"ok": True, "section": target_sec}
 
 
 @app.delete("/api/cr/whitelist/{key}")
@@ -1328,24 +2232,257 @@ def remove_from_whitelist(key: str, user: Dict[str, Any] = Depends(require_admin
         if str(s.get("prn", "")).strip().lower() != k and str(s.get("email", "")).strip().lower() != k
     ]
     _write_json(WHITELIST_FILE, wl)
-    return {"ok": True, "students": wl["students"]}
+    return {"ok": True}
 
 
 @app.get("/api/admin/overview")
 def admin_overview(user: Dict[str, Any] = Depends(require_admin)):
-    wl = load_whitelist().get("students", [])
+    wl_data = load_whitelist()
+    wl = wl_data.get("students", [])
+    sections = wl_data.get("sections", [])
     lb = _read_json(LEADERBOARD_FILE, {})
     anns = _read_json(ANNOUNCEMENTS_FILE, [])
     asgns = _read_json(CR_ASSIGNMENTS_FILE, [])
+    sec_crs = load_section_crs()
+    helpers, helper_by_prn = compute_helper_rankings(None)
+
+    cr_prns_set = set()
+    cr_emails_set = set()
+    for crs in sec_crs.values():
+        for c in crs:
+            if c.get("prn"):
+                cr_prns_set.add(str(c["prn"]).strip())
+            if c.get("email"):
+                cr_emails_set.add(str(c["email"]).strip().lower())
+
+    students_enriched = [
+        {
+            **s,
+            "section": normalize_section(s.get("section") or "I"),
+            "helperCredits": int(helper_by_prn.get(str(s.get("prn") or "").strip(), {}).get("credits", 0)),
+            "bioTitle": helper_by_prn.get(str(s.get("prn") or "").strip(), {}).get("bioTitle", ""),
+            "isCr": (str(s.get("prn") or "").strip() in cr_prns_set) or (str(s.get("email") or "").strip().lower() in cr_emails_set),
+        }
+        for s in wl
+    ]
     return {
         "whitelistCount": len(wl),
+        "sectionsCount": len(sections),
+        "sections": sections,
+        "sectionCrs": sec_crs,
         "syncedStudentsCount": len(lb),
         "announcementsCount": len(anns),
         "crAssignmentsCount": len(asgns),
-        "students": wl,
+        "students": students_enriched,
+        "helpers": helpers,
         "syncedStudents": list(lb.values()),
         "announcements": anns,
         "crAssignments": asgns,
+    }
+
+
+@app.post("/api/admin/section-cr")
+def admin_assign_section_cr(req: SectionCrReq, user: Dict[str, Any] = Depends(require_admin)):
+    sec = normalize_section(req.section)
+    prn = req.prn.strip()
+    email = req.email.strip().lower()
+    if not prn and not email:
+        raise HTTPException(status_code=400, detail="Provide a Student PRN or Email.")
+    rec = find_student_record(email, prn) or {}
+    final_prn = prn or str(rec.get("prn") or "").strip()
+    final_email = email or str(rec.get("email") or "").strip().lower()
+    final_name = req.name.strip() or rec.get("name") or final_prn or final_email
+
+    sec_crs = load_section_crs()
+    lst = sec_crs.setdefault(sec, [])
+    exists = any(
+        (final_prn and str(c.get("prn") or "").strip() == final_prn)
+        or (final_email and str(c.get("email") or "").strip().lower() == final_email)
+        for c in lst
+    )
+    if not exists:
+        lst.append({"prn": final_prn, "email": final_email, "name": final_name})
+        _write_json(SECTION_CRS_FILE, sec_crs)
+    return {"ok": True, "section": sec, "sectionCrs": sec_crs}
+
+
+@app.delete("/api/admin/section-cr/{section}/{key}")
+def admin_remove_section_cr(section: str, key: str, user: Dict[str, Any] = Depends(require_admin)):
+    sec = normalize_section(section)
+    k = key.strip().lower()
+    sec_crs = load_section_crs()
+    if sec in sec_crs:
+        sec_crs[sec] = [
+            c for c in sec_crs[sec]
+            if str(c.get("prn") or "").strip().lower() != k and str(c.get("email") or "").strip().lower() != k
+        ]
+        if not sec_crs[sec]:
+            sec_crs.pop(sec, None)
+        _write_json(SECTION_CRS_FILE, sec_crs)
+    return {"ok": True, "sectionCrs": sec_crs}
+
+
+@app.post("/api/admin/credits/reset/{prn}")
+def admin_reset_user_credits(prn: str, user: Dict[str, Any] = Depends(require_admin)):
+    target_prn = prn.strip()
+    if not target_prn:
+        raise HTTPException(status_code=400, detail="PRN is required.")
+    credits_db = _read_json(HELPER_CREDITS_FILE, {})
+    credits_db[target_prn] = 0
+    _write_json(HELPER_CREDITS_FILE, credits_db)
+    return {"ok": True, "prn": target_prn, "credits": 0}
+
+
+@app.post("/api/admin/credits/reset-all")
+def admin_reset_all_credits(user: Dict[str, Any] = Depends(require_admin)):
+    _write_json(HELPER_CREDITS_FILE, {})
+    return {"ok": True}
+
+
+
+
+# --- REAL-TIME NOTIFICATIONS (SSE + WEB PUSH) & ANDROID WIDGET ROUTES ---
+@app.get("/api/portal/events")
+async def portal_events_stream(token: str = Query(...)):
+    sess = _PORTAL_SESSIONS.get(token.strip())
+    if not sess or sess["expires"] < time.time():
+        raise HTTPException(status_code=401, detail="Invalid or expired session token.")
+
+    loop = asyncio.get_running_loop()
+    q: asyncio.Queue = asyncio.Queue(maxsize=32)
+    entry = {
+        "prn": sess["prn"],
+        "section": normalize_section(sess.get("section") or "I"),
+        "role": sess.get("role", "student"),
+        "loop": loop,
+        "queue": q,
+    }
+    with _SSE_LOCK:
+        _SSE_SUBSCRIBERS.append(entry)
+
+    async def event_gen():
+        try:
+            yield "event: connected\ndata: {}\n\n"
+            while True:
+                try:
+                    data = await asyncio.wait_for(q.get(), timeout=25.0)
+                    yield f"event: announcement\ndata: {data}\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        finally:
+            with _SSE_LOCK:
+                if entry in _SSE_SUBSCRIBERS:
+                    _SSE_SUBSCRIBERS.remove(entry)
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/api/push/vapid-key")
+def get_vapid_public_key(user: Dict[str, Any] = Depends(require_user)):
+    keys = _get_vapid_keys()
+    return {
+        "enabled": bool(keys),
+        "publicKey": keys["publicKey"] if keys else "",
+    }
+
+
+@app.post("/api/push/subscribe")
+def push_subscribe(req: PushSubReq, user: Dict[str, Any] = Depends(require_user)):
+    ep = str((req.subscription or {}).get("endpoint") or "").strip()
+    if not ep:
+        raise HTTPException(status_code=400, detail="Missing push endpoint.")
+    subs = _read_json(PUSH_SUBS_FILE, [])
+    subs = [s for s in subs if (s.get("subscription") or {}).get("endpoint") != ep]
+    subs.append({
+        "prn": str(user["prn"]).strip(),
+        "section": normalize_section(user["section"]),
+        "subscription": req.subscription,
+        "updatedAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
+    })
+    _write_json(PUSH_SUBS_FILE, subs)
+    return {"ok": True}
+
+
+@app.post("/api/push/unsubscribe")
+def push_unsubscribe(req: PushSubReq, user: Dict[str, Any] = Depends(require_user)):
+    ep = str((req.subscription or {}).get("endpoint") or "").strip()
+    subs = _read_json(PUSH_SUBS_FILE, [])
+    subs = [s for s in subs if (s.get("subscription") or {}).get("endpoint") != ep]
+    _write_json(PUSH_SUBS_FILE, subs)
+    return {"ok": True}
+
+
+@app.get("/api/widget/token")
+def get_widget_token(user: Dict[str, Any] = Depends(require_user)):
+    tok = get_or_create_widget_token(user["prn"])
+    return {
+        "widgetToken": tok,
+        "endpointPath": f"/api/widget/summary?token={tok}",
+    }
+
+
+@app.get("/api/widget/summary")
+def get_widget_summary(
+    token: Optional[str] = Query(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
+    prn = ""
+    if token:
+        wtoks = _read_json(WIDGET_TOKENS_FILE, {})
+        prn = str(wtoks.get(token.strip()) or "").strip()
+        if not prn:
+            sess = _PORTAL_SESSIONS.get(token.strip())
+            if sess and sess["expires"] >= time.time():
+                prn = str(sess.get("prn") or "").strip()
+    if not prn and authorization and authorization.startswith("Bearer "):
+        tok = authorization.split(" ", 1)[1].strip()
+        sess = _PORTAL_SESSIONS.get(tok)
+        if sess and sess["expires"] >= time.time():
+            prn = str(sess.get("prn") or "").strip()
+
+    if not prn:
+        raise HTTPException(status_code=401, detail="Invalid widget token.")
+
+    snaps = _read_json(SYNC_SNAPSHOTS_FILE, {})
+    snap = snaps.get(prn)
+    if not snap:
+        rec = find_student_record("", prn) or {}
+        lb = _read_json(LEADERBOARD_FILE, {}).get(prn, {})
+        sec = normalize_section(rec.get("section") or lb.get("section") or "I")
+        snap = {
+            "prn": prn,
+            "studentName": lb.get("name") or rec.get("name") or prn,
+            "section": sec,
+            "rollNo": str(rec.get("rollNo") or ""),
+            "attendancePct": float(lb.get("attendancePct", 0) or 0),
+            "present": int(lb.get("present", 0) or 0),
+            "conducted": int(lb.get("conducted", 0) or 0),
+            "attendanceStatus": "safe" if float(lb.get("attendancePct", 0) or 0) >= 75 else "danger",
+            "safeSkips": 0,
+            "needToAttend": 0,
+            "nextClass": {"subjectCode": "-", "subjectName": "Sync in app", "schedule": "Not synced yet"},
+            "coursesCount": len(lb.get("subjects") or []),
+            "assignment": {"pendingCount": 0, "totalCount": 0, "title": "Sync in app", "subjectCode": "-", "dueDate": "-", "isPending": False},
+            "updatedAt": lb.get("updatedLabel") or "-",
+        }
+
+    anns = _filter_by_section(_read_json(ANNOUNCEMENTS_FILE, []), snap.get("section") or "I")
+    latest_ann = anns[0] if anns else None
+    return {
+        **snap,
+        "latestAnnouncement": {
+            "title": latest_ann.get("title") if latest_ann else "No announcements",
+            "message": latest_ann.get("message") if latest_ann else "",
+            "createdAt": latest_ann.get("createdAt") if latest_ann else "",
+        },
     }
 
 
@@ -1372,6 +2509,18 @@ def page_attendance(): return _serve("attendance.html")
 @app.get("/leaderboard", response_class=HTMLResponse)
 def page_leaderboard(): return _serve("leaderboard.html")
 
+@app.get("/notes", response_class=HTMLResponse)
+def page_notes(): return _serve("notes.html")
+
+@app.get("/people", response_class=HTMLResponse)
+def page_people(): return _serve("people.html")
+
+@app.get("/profile", response_class=HTMLResponse)
+def page_profile(): return _serve("profile.html")
+
+@app.get("/widget", response_class=HTMLResponse)
+def page_widget(): return _serve("widget.html")
+
 @app.get("/cr", response_class=HTMLResponse)
 def page_cr(): return _serve("cr.html")
 
@@ -1387,47 +2536,222 @@ def asset_js(): return _serve("app_core.js", "application/javascript")
 @app.get("/manifest.json")
 def asset_manifest(): return _serve("manifest.json", "application/manifest+json")
 
+def _serve_asset(rel_path: str, media_type: str) -> Response:
+    p = ROOT_DIR / rel_path
+    if not p.exists():
+        raise HTTPException(status_code=404, detail=f"Missing {rel_path}")
+    return Response(
+        content=p.read_bytes(),
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
 @app.get("/sw.js")
 def asset_sw(): return _serve("sw.js", "application/javascript")
 
+@app.get("/logo.png")
+def asset_logo(): return _serve_asset("assets/logo.png", "image/png")
+
+@app.get("/icon-192.png")
+def asset_icon_192(): return _serve_asset("assets/icon-192.png", "image/png")
+
+@app.get("/icon-512.png")
+def asset_icon_512(): return _serve_asset("assets/icon-512.png", "image/png")
+
+@app.get("/apple-touch-icon.png")
+def asset_apple_icon(): return _serve_asset("assets/apple-touch-icon.png", "image/png")
+
+@app.get("/favicon.png")
+def asset_favicon_png(): return _serve_asset("assets/favicon.png", "image/png")
+
+@app.get("/favicon.ico")
+def asset_favicon_ico(): return _serve_asset("assets/favicon.ico", "image/x-icon")
+
 
 # =====================================================================
-# 8. SERVER STARTUP & NGROK TUNNEL
+# 8. SERVER STARTUP, PORT FORWARDING & CROSS-PLATFORM NGROK WATCHDOG
 # =====================================================================
-if __name__ == "__main__":
-    load_whitelist()
-    port = int(os.getenv("PORT", "8000"))
-    NGROK_TOKEN = CFG.get("ngrok_token", "")
-    STATIC_DOMAIN = CFG.get("static_domain", "")
+def _start_android_dns_proxy() -> int:
+    import socket
+    import select
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(32)
+    proxy_port = srv.getsockname()[1]
+
+    def _pipe(a, b):
+        try:
+            while True:
+                r, _, _ = select.select([a, b], [], [], 30)
+                if not r:
+                    break
+                for s in r:
+                    data = s.recv(8192)
+                    if not data:
+                        return
+                    (b if s is a else a).sendall(data)
+        except Exception:
+            pass
+        finally:
+            try:
+                a.close()
+            except Exception:
+                pass
+            try:
+                b.close()
+            except Exception:
+                pass
+
+    def _handle(client):
+        try:
+            req = b""
+            while b"\r\n\r\n" not in req:
+                chunk = client.recv(4096)
+                if not chunk:
+                    client.close()
+                    return
+                req += chunk
+            first_line = req.split(b"\r\n", 1)[0].decode("latin1")
+            parts = first_line.split()
+            if len(parts) >= 2 and parts[0].upper() == "CONNECT":
+                host, _, p_str = parts[1].partition(":")
+                remote = socket.create_connection((host, int(p_str or 443)), timeout=15)
+                client.sendall(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                _pipe(client, remote)
+            elif len(parts) >= 2:
+                from urllib.parse import urlsplit
+                u = urlsplit(parts[1])
+                host = u.hostname
+                rport = u.port or 80
+                remote = socket.create_connection((host, rport), timeout=15)
+                path = (u.path or "/") + (f"?{u.query}" if u.query else "")
+                rebuilt = f"{parts[0]} {path} HTTP/1.1\r\n".encode("latin1") + req.split(b"\r\n", 1)[1]
+                remote.sendall(rebuilt)
+                _pipe(client, remote)
+        except Exception:
+            try:
+                client.close()
+            except Exception:
+                pass
+
+    def _accept_loop():
+        while True:
+            try:
+                c, _ = srv.accept()
+                threading.Thread(target=_handle, args=(c,), daemon=True).start()
+            except Exception:
+                break
+
+    threading.Thread(target=_accept_loop, daemon=True).start()
+    return proxy_port
+
+
+def _kill_existing_ngrok():
     try:
-        from pyngrok import conf
-        ngrok_bin = conf.get_default().ngrok_path
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/IM", "ngrok.exe"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            subprocess.run(
+                ["pkill", "-f", "ngrok"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+    except Exception:
+        pass
+
+
+def _start_ngrok_watchdog(port: int, ngrok_token: str, static_domain: str):
+    if not ngrok_token or not static_domain:
+        print("[!] Ngrok token or static_domain missing in config.json — running local/port-forward only.", flush=True)
+        return
+
+    def _run():
+        try:
+            from pyngrok import conf, installer
+            ngrok_bin = conf.get_default().ngrok_path
+            if not os.path.exists(ngrok_bin):
+                installer.install_ngrok(ngrok_bin)
+        except Exception as e:
+            print(f"[!] pyngrok not ready ({e}). Install with: pip install pyngrok", flush=True)
+            return
+
         cfg_dir = Path.home() / ".config" / "ngrok"
         cfg_dir.mkdir(parents=True, exist_ok=True)
         cfg_file = cfg_dir / "ngrok.yml"
-        cfg_file.write_text(
-            "\n".join([
-                "version: '2'",
-                f"authtoken: {NGROK_TOKEN}",
-                "crl_noverify: true",
-                "dns_resolver_ips:",
-                "  - 8.8.8.8",
-                "  - 1.1.1.1",
-            ]) + "\n",
-            encoding="utf-8",
-        )
-        subprocess.run(["pkill", "-f", "ngrok"], stderr=subprocess.DEVNULL)
-        subprocess.Popen(
-            [ngrok_bin, "http", f"--config={cfg_file}", f"--hostname={STATIC_DOMAIN}", str(port)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        print("============================================================")
-        print(f"  LIVE URL : https://{STATIC_DOMAIN}")
-        print(f"  LOGIN    : https://{STATIC_DOMAIN}/login")
-        print(f"  CR PANEL : https://{STATIC_DOMAIN}/cr")
-        print(f"  ADMIN    : https://{STATIC_DOMAIN}/admin")
-        print("============================================================", flush=True)
-    except Exception as e:
-        print("[!] Ngrok launch note:", e)
-    uvicorn.run(app, host="0.0.0.0", port=port)
+
+        is_android = "ANDROID_ROOT" in os.environ or "ANDROID_DATA" in os.environ
+        cfg_lines = [
+            "version: '2'",
+            f"authtoken: {ngrok_token}",
+            "crl_noverify: true",
+            "dns_resolver_ips:",
+            "  - 8.8.8.8",
+            "  - 1.1.1.1",
+        ]
+        if is_android:
+            try:
+                p_port = _start_android_dns_proxy()
+                cfg_lines.append(f"proxy_url: http://127.0.0.1:{p_port}")
+            except Exception:
+                pass
+        cfg_file.write_text("\n".join(cfg_lines) + "\n", encoding="utf-8")
+
+        _kill_existing_ngrok()
+        time.sleep(0.5)
+
+        flag_variants = [
+            f"--url=https://{static_domain}",
+            f"--domain={static_domain}",
+            f"--hostname={static_domain}",
+        ]
+        variant_idx = 0
+
+        while True:
+            flag = flag_variants[variant_idx % len(flag_variants)]
+            cmd = [ngrok_bin, "http", f"--config={cfg_file}", flag, f"http://127.0.0.1:{port}"]
+            try:
+                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+                time.sleep(3)
+                if proc.poll() is not None:
+                    err_out = (proc.stderr.read() or "").strip()
+                    print(f"[!] Ngrok exited ({flag}): {err_out[:240]}", flush=True)
+                    variant_idx += 1
+                    time.sleep(3)
+                    continue
+
+                print("============================================================")
+                print(f"  LOCAL    : http://127.0.0.1:{port}/login")
+                print(f"  LIVE URL : https://{static_domain}")
+                print(f"  LOGIN    : https://{static_domain}/login")
+                print(f"  CR PANEL : https://{static_domain}/cr")
+                print(f"  ADMIN    : https://{static_domain}/admin")
+                print("============================================================", flush=True)
+
+                # Monitor until process exits, then auto-reconnect
+                proc.wait()
+                print("[!] Ngrok tunnel disconnected — reconnecting in 5s...", flush=True)
+                time.sleep(5)
+            except Exception as e:
+                print(f"[!] Ngrok watchdog error: {e}", flush=True)
+                time.sleep(6)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+if __name__ == "__main__":
+    load_whitelist()
+    port = int(os.getenv("PORT", "8000"))
+    NGROK_TOKEN = os.getenv("NGROK_TOKEN") or CFG.get("ngrok_token", "3M9mozyCqJrwlvnmeLdQSqAapdi_3FVNbASRryHps2pA1Bi2n")
+    STATIC_DOMAIN = os.getenv("NGROK_DOMAIN") or CFG.get("static_domain", "clapper-sierra-audio.ngrok-free.dev")
+    _start_ngrok_watchdog(port, NGROK_TOKEN, STATIC_DOMAIN)
+    uvicorn.run(
+        app,
+        host="0.0.0.0",
+        port=port,
+        proxy_headers=True,
+        forwarded_allow_ips="*",
+    )

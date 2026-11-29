@@ -3,9 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#181c24">
+<meta name="theme-color" content="#121216">
 <meta name="mobile-web-app-capable" content="yes">
-<title>AshFire — Attendance & Deadlines</title>
+<title>Courses — AshFire</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="shortcut icon" href="/favicon.ico">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.json">
 <link rel="stylesheet" href="/styles.css">
 <script src="/app_core.js"></script>
@@ -13,20 +16,20 @@
 <body>
   <div class="container">
     <div class="topbar">
-      <h2>Attendance & Deadlines</h2>
+      <div class="topbar-brand"><a href="/dashboard"><img src="/logo.png" alt="AshFire" class="brand-logo"></a><h2>Courses &amp; Assignments</h2></div>
       <div class="topbar-actions">
-        <button class="btn btn-ghost btn-sm" onclick="Portal.resync(this)">↻ Sync</button>
-        <a href="/dashboard" class="btn btn-ghost btn-sm">← Dashboard</a>
-        <a href="/leaderboard" class="btn btn-sm">Leaderboard</a>
+        <button class="btn btn-mint btn-sm" onclick="Portal.resync(this)">Sync</button>
+        <a href="/notes" class="btn btn-orange btn-sm">Shared Notes</a>
+        <a href="/dashboard" class="btn btn-ghost btn-sm">Overview</a>
       </div>
     </div>
 
-    <div id="courseGrid" class="cards-grid" style="margin-bottom:26px;"></div>
+    <div id="courseGrid" class="cards-grid" style="margin-bottom:24px;"></div>
 
-    <h3 id="deadlines" style="margin-bottom:12px;color:var(--cyan);font-size:16px;">CR Shared Assignments & Links</h3>
-    <div id="crAsgnList" style="display:grid;gap:10px;margin-bottom:26px;"></div>
+    <h3 id="deadlines" style="margin-bottom:12px;font-size:17px;">Section Assignments</h3>
+    <div id="crAsgnList" style="display:grid;gap:10px;margin-bottom:24px;"></div>
 
-    <h3 style="margin-bottom:12px;color:var(--pink);font-size:16px;">Synced Course Assignments</h3>
+    <h3 style="margin-bottom:12px;font-size:17px;">ERP Assessments</h3>
     <div id="syncAsgnList" style="display:grid;gap:10px;"></div>
   </div>
 
@@ -35,23 +38,24 @@
   if (state && state.syncData) {
     Portal.mountMobileDock("attendance");
     const courses = state.syncData.courses || [];
-    document.getElementById("courseGrid").innerHTML = courses.map(c => {
+    const accentClasses = ["card-cyan", "card-yellow", "card-pink", "card-mint", "card-orange"];
+    document.getElementById("courseGrid").innerHTML = courses.map((c, idx) => {
       const m = c.metrics || {};
       const mk = c.marks || {};
-      const color = (m.current_pct || 0) >= 75 ? "var(--mint)" : "var(--pink)";
-      const note = (m.current_pct || 0) >= 75
-        ? `Safe to skip: ${m.safe_skips || 0}`
-        : `Need to attend: ${m.need_to_attend || 0}`;
-      const marksLabel = mk.evaluatedMax > 0 ? `${mk.obtained} / ${mk.evaluatedMax}` : "No marks yet";
+      const safe = (m.current_pct || 0) >= 75;
+      const note = safe
+        ? `Can skip: ${m.safe_skips || 0}`
+        : `Need: ${m.need_to_attend || 0}`;
+      const marksLabel = mk.evaluatedMax > 0 ? `${mk.obtained} / ${mk.evaluatedMax}` : "Not graded";
       return `
         <div class="bento-card">
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-            <span class="tag">${Portal.escapeHtml(c.subjectCode)}</span>
-            <span class="mono" style="font-size:21px;font-weight:800;color:${color};">${(m.current_pct || 0).toFixed(1)}%</span>
+            <span class="tag ${safe ? 'safe' : 'urgent'}">${Portal.escapeHtml(c.subjectCode)}</span>
+            <span class="display" style="font-size:22px;">${(m.current_pct || 0).toFixed(1)}%</span>
           </div>
           <div style="font-weight:700;margin:10px 0 4px;line-height:1.35;">${Portal.escapeHtml(c.subjectName)}</div>
-          <div class="mono" style="font-size:12px;color:var(--muted);">Present: ${c.present} / ${m.conducted || 0} · ${note}</div>
-          <div class="mono" style="font-size:11.5px;color:var(--cyan);margin-top:6px;">Marks: ${marksLabel}</div>
+          <div class="mono" style="font-size:12px;color:var(--muted);font-weight:700;">Present: ${c.present} / ${m.conducted || 0} · ${note}</div>
+          <div class="mono" style="font-size:11.5px;margin-top:6px;font-weight:800;">Marks: ${marksLabel}</div>
         </div>`;
     }).join("");
 
@@ -60,47 +64,54 @@
     document.getElementById("syncAsgnList").innerHTML = asgns.length
       ? asgns.map((a, idx) => `
           <div class="bento-card" style="padding:14px 16px;">
-            <div class="item-row" style="padding:0;background:transparent;">
+            <div class="item-row" style="padding:0;background:transparent;border:none;">
               <div class="item-main">
-                <strong>${Portal.escapeHtml(a.title)}</strong>
+                <strong style="font-size:15px;">${Portal.escapeHtml(a.title)}</strong>
                 <div class="mono" style="font-size:12px;color:var(--muted);margin-top:3px;">${Portal.escapeHtml(a.subjectCode)} · Due: ${Portal.escapeHtml(a.dueDate || "N/A")}</div>
               </div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                ${a.schemaId ? `<button class="btn btn-ghost btn-sm" onclick="toggleAssignmentFiles(${idx}, this)">Files</button>` : ""}
+                ${a.schemaId ? `<button class="btn btn-cyan btn-sm" onclick="toggleAssignmentFiles(${idx}, this)">Files</button>` : ""}
                 <span class="tag ${a.isPending ? 'urgent' : 'safe'}">${Portal.escapeHtml(a.status)}</span>
               </div>
             </div>
-            <div id="asgnFiles-${idx}" style="display:none;margin-top:12px;padding-top:12px;border-top:1px solid rgba(255,255,255,0.08);"></div>
+            <div id="asgnFiles-${idx}" style="display:none;margin-top:12px;padding-top:12px;border-top:2px dashed var(--border);"></div>
           </div>`).join("")
-      : `<div class="bento-card" style="color:var(--muted);">No synced assignments found.</div>`;
+      : `<div class="bento-card" style="color:var(--muted);">No ERP assessments found.</div>`;
 
     Portal.api("/api/portal/feed").then(feed => {
       const list = feed.crAssignments || [];
       document.getElementById("crAsgnList").innerHTML = list.length
         ? list.map(x => `
             <div class="bento-card" style="padding:14px 16px;">
-              <div class="item-row" style="padding:0;background:transparent;">
+              <div class="item-row" style="padding:0;background:transparent;border:none;">
                 <div class="item-main">
                   <strong>${Portal.escapeHtml(x.title)}</strong>
                   <div class="mono" style="font-size:12px;color:var(--muted);margin-top:3px;">${Portal.escapeHtml(x.subject)} · Due: ${Portal.escapeHtml(x.dueDate)}</div>
-                  ${x.notes ? `<div style="font-size:12.5px;margin-top:5px;color:var(--text);">${Portal.escapeHtml(x.notes)}</div>` : ""}
+                  ${x.notes ? `<div style="font-size:12.5px;margin-top:5px;">${Portal.escapeHtml(x.notes)}</div>` : ""}
                 </div>
-                <a href="${Portal.escapeHtml(x.downloadUrl)}" target="_blank" class="btn btn-sm">Download ↗</a>
+                <a href="${Portal.escapeHtml(x.downloadUrl)}" target="_blank" class="btn btn-sm">Download</a>
               </div>
             </div>`).join("")
-        : `<div class="bento-card" style="color:var(--muted);">No CR assignments posted yet.</div>`;
+        : `<div class="bento-card" style="color:var(--muted);">No section assignments posted.</div>`;
     });
   }
 
-  async function downloadSingleFile(docId, fileType, fileName, btn) {
+  async function downloadSingleFile(docId, fileType, fileName, altId, btn) {
     const prev = btn.textContent;
     btn.disabled = true;
     btn.textContent = "Downloading...";
     try {
       const tok = Portal.getData()?.syncData?.syncSessionToken || "";
-      const url = `/api/assignment/download?id=${encodeURIComponent(docId)}&type=${encodeURIComponent(fileType)}&name=${encodeURIComponent(fileName)}`;
-      const r = await fetch(url, { headers: { "X-Session": tok } });
-      if (!r.ok) throw new Error("Download failed.");
+      const bearer = Portal.getToken();
+      const url = `/api/assignment/download?id=${encodeURIComponent(docId)}&type=${encodeURIComponent(fileType)}&name=${encodeURIComponent(fileName)}&altId=${encodeURIComponent(altId || "")}`;
+      const headers = {};
+      if (tok) headers["X-Session"] = tok;
+      if (bearer) headers["Authorization"] = `Bearer ${bearer}`;
+      const r = await fetch(url, { headers });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        throw new Error(err.detail || `Download failed (${r.status})`);
+      }
       const blob = await r.blob();
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
@@ -138,19 +149,19 @@
       const files = res.files || [];
       const subs = res.submissions || [];
 
-      const renderGroup = (label, color, list, emptyText) => `
+      const renderGroup = (label, tagCls, list, emptyText) => `
         <div style="margin-bottom:10px;">
-          <div class="mono" style="font-size:11px;font-weight:800;color:${color};margin-bottom:6px;">${label}</div>
+          <div style="margin-bottom:6px;"><span class="tag ${tagCls}">${label}</span></div>
           ${list.length ? list.map(f => `
             <div class="item-row" style="margin-bottom:6px;">
-              <div class="item-main mono" style="font-size:12px;">${Portal.escapeHtml(f.fileName)}</div>
-              <button class="btn btn-ghost btn-sm" onclick="downloadSingleFile('${Portal.escapeHtml(f.documentId)}', '${Portal.escapeHtml(f.fileType)}', '${Portal.escapeHtml(f.fileName)}', this)">Download ↓</button>
+              <div class="item-main mono" style="font-size:12px;font-weight:700;">${Portal.escapeHtml(f.fileName)}</div>
+              <button class="btn btn-sm" onclick="downloadSingleFile('${Portal.escapeHtml(f.documentId)}', '${Portal.escapeHtml(f.fileType)}', '${Portal.escapeHtml(f.fileName)}', '${Portal.escapeHtml(f.altId || '')}', this)">Download</button>
             </div>`).join("") : `<div class="mono" style="font-size:11.5px;color:var(--muted);">${emptyText}</div>`}
         </div>`;
 
       box.innerHTML =
-        renderGroup("FACULTY SHARED FILES", "var(--cyan)", files, "No faculty files attached.") +
-        renderGroup("YOUR SUBMISSION", "var(--mint)", subs, "No submission uploaded yet.");
+        renderGroup("FACULTY FILES", "yellow", files, "No faculty files.") +
+        renderGroup("YOUR SUBMISSION", "safe", subs, "No submission uploaded.");
       box.dataset.loaded = "1";
       box.style.display = "block";
     } catch (e) {

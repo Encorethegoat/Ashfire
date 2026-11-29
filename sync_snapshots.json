@@ -1,0 +1,110 @@
+{
+  "26013030053": {
+    "prn": "26013030053",
+    "studentName": "26013030053",
+    "section": "IBM CSF",
+    "rollNo": "53",
+    "attendancePct": 85.21,
+    "present": 121,
+    "conducted": 142,
+    "attendanceStatus": "safe",
+    "safeSkips": 19,
+    "needToAttend": 0,
+    "nextClass": {
+      "subjectCode": "CSE1001",
+      "subjectName": "Applied Computational Mathematics",
+      "schedule": "No upcoming class"
+    },
+    "coursesCount": 8,
+    "assignment": {
+      "pendingCount": 1,
+      "totalCount": 3,
+      "title": "Assignment 1",
+      "subjectCode": "CSE1001",
+      "dueDate": "29 Oct 2026, 12:20 AM",
+      "isPending": true
+    },
+    "updatedAt": "30 Nov, 12:08 AM"
+  },
+  "26013030048": {
+    "prn": "26013030048",
+    "studentName": "26013030048",
+    "section": "IBM CSF",
+    "rollNo": "48",
+    "attendancePct": 83.1,
+    "present": 118,
+    "conducted": 142,
+    "attendanceStatus": "safe",
+    "safeSkips": 15,
+    "needToAttend": 0,
+    "nextClass": {
+      "subjectCode": "CSE1001",
+      "subjectName": "Applied Computational Mathematics",
+      "schedule": "No upcoming class"
+    },
+    "coursesCount": 8,
+    "assignment": {
+      "pendingCount": 2,
+      "totalCount": 3,
+      "title": "Assignment 1",
+      "subjectCode": "CSE1001",
+      "dueDate": "29 Oct 2026, 12:20 AM",
+      "isPending": true
+    },
+    "updatedAt": "30 Nov, 12:19 AM"
+  },
+  "26013010739": {
+    "prn": "26013010739",
+    "studentName": "26013010739",
+    "section": "F",
+    "rollNo": "93",
+    "attendancePct": 83.33,
+    "present": 145,
+    "conducted": 174,
+    "attendanceStatus": "safe",
+    "safeSkips": 19,
+    "needToAttend": 0,
+    "nextClass": {
+      "subjectCode": "CSE1001",
+      "subjectName": "Applied Computational Mathematics",
+      "schedule": "No upcoming class"
+    },
+    "coursesCount": 8,
+    "assignment": {
+      "pendingCount": 0,
+      "totalCount": 1,
+      "title": "Coursera-Certificate",
+      "subjectCode": "CSE1001",
+      "dueDate": "20 Nov 2026, 12:00 PM",
+      "isPending": false
+    },
+    "updatedAt": "30 Nov, 12:12 AM"
+  },
+  "26013030066": {
+    "prn": "26013030066",
+    "studentName": "26013030066",
+    "section": "IBM CSF",
+    "rollNo": "66",
+    "attendancePct": 88.49,
+    "present": 123,
+    "conducted": 139,
+    "attendanceStatus": "safe",
+    "safeSkips": 25,
+    "needToAttend": 0,
+    "nextClass": {
+      "subjectCode": "CSE1001",
+      "subjectName": "Applied Computational Mathematics",
+      "schedule": "No upcoming class"
+    },
+    "coursesCount": 8,
+    "assignment": {
+      "pendingCount": 0,
+      "totalCount": 2,
+      "title": "Assignment 1",
+      "subjectCode": "CSE1001",
+      "dueDate": "29 Oct 2026, 12:20 AM",
+      "isPending": false
+    },
+    "updatedAt": "30 Nov, 12:13 AM"
+  }
+}

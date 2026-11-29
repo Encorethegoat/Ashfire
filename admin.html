@@ -3,9 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#181c24">
+<meta name="theme-color" content="#121216">
 <meta name="mobile-web-app-capable" content="yes">
-<title>AshFire — Admin Studio</title>
+<title>Administration — AshFire</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="shortcut icon" href="/favicon.ico">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.json">
 <link rel="stylesheet" href="/styles.css">
 <script src="/app_core.js"></script>
@@ -13,92 +16,260 @@
 <body>
   <div class="container">
     <div class="topbar">
-      <div>
-        <h2>Admin Studio</h2>
-        <div class="mono" style="font-size:11.5px;color:var(--muted);">Master Section I Control</div>
+      <div class="topbar-brand">
+        <a href="/dashboard"><img src="/logo.png" alt="AshFire" class="brand-logo"></a>
+        <div>
+          <h2>Administration</h2>
+          <div class="mono" style="font-size:11.5px;color:var(--muted);font-weight:700;">Manage sections, representatives, credits, and access.</div>
+        </div>
       </div>
       <div class="topbar-actions">
         <a href="/cr" class="btn btn-sm">CR Panel</a>
-        <a href="/leaderboard" class="btn btn-ghost btn-sm">Leaderboard</a>
-        <a href="/dashboard" class="btn btn-ghost btn-sm">Student View</a>
+        <a href="/leaderboard?tab=helper" class="btn btn-orange btn-sm">Leaderboard</a>
+        <a href="/dashboard" class="btn btn-ghost btn-sm">Overview</a>
         <button class="btn btn-danger btn-sm" onclick="Portal.logout()">Sign Out</button>
       </div>
     </div>
 
     <div class="stat-grid">
-      <div class="bento-card">
-        <div class="mono" style="font-size:11px;color:var(--muted);">WHITELISTED</div>
-        <div id="stWl" class="mono" style="font-size:24px;font-weight:800;color:var(--cyan);margin-top:6px;">0</div>
+      <div class="bento-card card-cyan">
+        <div class="mono" style="font-size:11px;font-weight:800;">TOTAL STUDENTS</div>
+        <div id="stWl" class="display" style="font-size:26px;margin-top:6px;">0</div>
       </div>
-      <div class="bento-card">
-        <div class="mono" style="font-size:11px;color:var(--muted);">SYNCED STUDENTS</div>
-        <div id="stSynced" class="mono" style="font-size:24px;font-weight:800;color:var(--mint);margin-top:6px;">0</div>
+      <div class="bento-card card-mint">
+        <div class="mono" style="font-size:11px;font-weight:800;">SECTIONS</div>
+        <div id="stSec" class="display" style="font-size:26px;margin-top:6px;">0</div>
       </div>
-      <div class="bento-card">
-        <div class="mono" style="font-size:11px;color:var(--muted);">ANNOUNCEMENTS</div>
-        <div id="stAnn" class="mono" style="font-size:24px;font-weight:800;color:var(--lavender);margin-top:6px;">0</div>
+      <div class="bento-card card-yellow">
+        <div class="mono" style="font-size:11px;font-weight:800;">SYNCED</div>
+        <div id="stSynced" class="display" style="font-size:26px;margin-top:6px;">0</div>
       </div>
-      <div class="bento-card">
-        <div class="mono" style="font-size:11px;color:var(--muted);">CR ASSIGNMENTS</div>
-        <div id="stAsgn" class="mono" style="font-size:24px;font-weight:800;color:var(--pink);margin-top:6px;">0</div>
+      <div class="bento-card card-pink">
+        <div class="mono" style="font-size:11px;font-weight:800;">ASSIGNED CRS</div>
+        <div id="stCrs" class="display" style="font-size:26px;margin-top:6px;">0</div>
       </div>
     </div>
 
+    <!-- Admin-Only Per-Section CR Assignment -->
+    <div class="bento-card card-pink" style="margin-bottom:18px;">
+      <h3 style="font-size:17px;margin-bottom:4px;">SECTION REPRESENTATIVES</h3>
+      <div class="mono" style="font-size:11.5px;font-weight:700;margin-bottom:12px;">Assign or revoke class representatives by section.</div>
+      <form onsubmit="assignCr(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr));gap:10px;margin-bottom:14px;">
+        <select id="crSecSel" required></select>
+        <input id="crPrnIn" placeholder="PRN">
+        <input id="crEmailIn" type="email" placeholder="Email (optional)">
+        <input id="crNameIn" placeholder="Name (optional)">
+        <button class="btn btn-yellow" type="submit">Assign CR</button>
+      </form>
+      <div id="sectionCrList" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:10px;"></div>
+    </div>
+
+    <!-- Admin Perks: Helper Credits Control -->
+    <div class="bento-card card-yellow" style="margin-bottom:18px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+        <div>
+          <h3 style="font-size:17px;">HELPER CREDITS</h3>
+          <div class="mono" style="font-size:11.5px;font-weight:700;margin-top:2px;">Reset helper credits for a student or clear all balances.</div>
+        </div>
+        <button class="btn btn-danger btn-sm" onclick="resetAllCredits()">Reset All</button>
+      </div>
+      <form onsubmit="resetByPrn(event)" style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+        <input id="resetPrnInput" placeholder="Student PRN" required style="flex:1 1 220px;">
+        <button class="btn btn-orange" type="submit">Reset Credits</button>
+      </form>
+      <div id="helperCreditsList" style="display:flex;flex-direction:column;gap:8px;max-height:240px;overflow-y:auto;"></div>
+    </div>
+
+    <!-- Add Student -->
     <div class="bento-card" style="margin-bottom:18px;">
-      <h3 style="margin-bottom:12px;">Add Student to Whitelist</h3>
-      <form onsubmit="addWl(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:10px;">
+      <h3 style="margin-bottom:12px;">Add Student</h3>
+      <form onsubmit="addWl(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:10px;">
+        <select id="aSec" required></select>
+        <input id="aRoll" placeholder="Roll No">
         <input id="aName" placeholder="Full Name" required>
-        <input id="aPrn" placeholder="Student ID">
+        <input id="aPrn" placeholder="PRN">
         <input id="aEmail" type="email" placeholder="Email">
-        <button class="btn" type="submit">+ Add Student</button>
+        <button class="btn btn-mint" type="submit">Add Student</button>
       </form>
     </div>
 
+    <!-- Multi-Section Authorized Roll List -->
     <div class="bento-card">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
-        <h3>Section I Authorized List</h3>
-        <input id="searchBox" placeholder="Search name, ID, or email..." oninput="renderWhitelist()" style="max-width:280px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
+        <h3>Authorized Students</h3>
+        <div class="filter-bar">
+          <select id="secFilter" onchange="renderWhitelist()" style="max-width:200px;"></select>
+          <input id="searchBox" placeholder="Search roll, name, PRN, or email" oninput="renderWhitelist()" style="max-width:260px;">
+        </div>
       </div>
-      <div id="wlList" style="display:flex;flex-direction:column;gap:8px;max-height:500px;overflow-y:auto;"></div>
+      <div id="wlList" style="display:flex;flex-direction:column;gap:8px;max-height:520px;overflow-y:auto;"></div>
     </div>
   </div>
 
 <script>
   let allStudents = [];
+  let allHelpers = [];
+  let allSections = [];
+  let sectionCrs = {};
+
   if (Portal.requireAuth(["admin"])) {
-    Portal.mountMobileDock("admin");
+    Portal.mountMobileDock("dashboard");
     loadOverview();
   }
 
   async function loadOverview() {
     const res = await Portal.api("/api/admin/overview");
-    document.getElementById("stWl").textContent = res.whitelistCount || 0;
-    document.getElementById("stSynced").textContent = res.syncedStudentsCount || 0;
-    document.getElementById("stAnn").textContent = res.announcementsCount || 0;
-    document.getElementById("stAsgn").textContent = res.crAssignmentsCount || 0;
     allStudents = res.students || [];
+    allHelpers = res.helpers || [];
+    allSections = res.sections || [];
+    sectionCrs = res.sectionCrs || {};
+
+    document.getElementById("stWl").textContent = res.whitelistCount || 0;
+    document.getElementById("stSec").textContent = res.sectionsCount || 0;
+    document.getElementById("stSynced").textContent = res.syncedStudentsCount || 0;
+    const totalCrs = Object.values(sectionCrs).reduce((acc, arr) => acc + (arr ? arr.length : 0), 0);
+    document.getElementById("stCrs").textContent = totalCrs;
+
+    const secOpts = allSections.map(s => `<option value="${Portal.escapeHtml(s)}">Section ${Portal.escapeHtml(s)}</option>`).join("");
+    const prevFilter = document.getElementById("secFilter").value;
+    document.getElementById("crSecSel").innerHTML = secOpts;
+    document.getElementById("aSec").innerHTML = secOpts;
+    document.getElementById("secFilter").innerHTML = `<option value="ALL">All Sections (${allStudents.length})</option>` + secOpts;
+    if (prevFilter) document.getElementById("secFilter").value = prevFilter;
+
+    renderSectionCrs();
+    renderHelpers();
     renderWhitelist();
   }
 
+  function renderSectionCrs() {
+    const entries = Object.entries(sectionCrs).filter(([, list]) => list && list.length);
+    document.getElementById("sectionCrList").innerHTML = entries.length
+      ? entries.map(([sec, list]) => list.map(c => {
+          const key = c.prn || c.email;
+          return `
+            <div class="item-row" style="background:var(--card);">
+              <div class="item-main">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="tag yellow">SEC ${Portal.escapeHtml(sec)}</span>
+                  <strong style="font-size:13px;">${Portal.escapeHtml(c.name || key)}</strong>
+                </div>
+                <div class="mono" style="font-size:11px;color:var(--muted);margin-top:3px;">PRN ${Portal.escapeHtml(c.prn || '-')}</div>
+              </div>
+              <button class="btn btn-danger btn-sm" onclick="revokeCr('${Portal.escapeHtml(sec)}', '${Portal.escapeHtml(key)}')">Revoke</button>
+            </div>`;
+        }).join("")).join("")
+      : `<div class="mono" style="font-size:12px;font-weight:700;">No section CRs assigned yet.</div>`;
+  }
+
+  function renderHelpers() {
+    const withCredits = allHelpers.filter(h => (h.credits || 0) > 0);
+    document.getElementById("helperCreditsList").innerHTML = withCredits.length
+      ? withCredits.map(h => `
+          <div class="item-row">
+            <div class="item-main">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong>${Portal.escapeHtml(h.name || h.prn)}</strong>
+                <span class="tag cyan">SEC ${Portal.escapeHtml(h.section || 'I')}</span>
+                ${Portal.bioBadgeHtml(h.bioTitle)}
+                <span class="tag orange">${h.credits} pts</span>
+              </div>
+              <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;">PRN ${Portal.escapeHtml(h.prn)} · ${h.uploadsCount || 0} uploads · ${h.uniqueDownloads || 0} downloads</div>
+            </div>
+            <button class="btn btn-danger btn-sm" onclick="resetCredits('${Portal.escapeHtml(h.prn)}', '${Portal.escapeHtml(h.name || h.prn)}')">Reset</button>
+          </div>`).join("")
+      : `<div class="mono" style="font-size:12px;font-weight:700;">No students currently have Helper Credits.</div>`;
+  }
+
   function renderWhitelist() {
+    const sec = document.getElementById("secFilter").value || "ALL";
     const q = (document.getElementById("searchBox").value || "").trim().toLowerCase();
-    const filtered = allStudents.filter(s =>
-      !q ||
-      (s.name || "").toLowerCase().includes(q) ||
-      (s.prn || "").toLowerCase().includes(q) ||
-      (s.email || "").toLowerCase().includes(q)
-    );
+    const filtered = allStudents.filter(s => {
+      if (sec !== "ALL" && s.section !== sec) return false;
+      if (!q) return true;
+      return (
+        (s.rollNo || "").toLowerCase().includes(q) ||
+        (s.name || "").toLowerCase().includes(q) ||
+        (s.prn || "").toLowerCase().includes(q) ||
+        (s.email || "").toLowerCase().includes(q)
+      );
+    }).slice(0, 200);
+
     document.getElementById("wlList").innerHTML = filtered.map(s => {
       const key = s.prn || s.email;
+      const cr = Number(s.helperCredits || 0);
       return `
         <div class="item-row">
           <div class="item-main">
-            <strong>${Portal.escapeHtml(s.name || "Student")}</strong>
-            <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(s.prn || "-")} · ${Portal.escapeHtml(s.email || "-")}</div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+              <span class="tag cyan">SEC ${Portal.escapeHtml(s.section)}</span>
+              <strong>${Portal.escapeHtml(s.name || "Student")}</strong>
+              ${s.isCr ? '<span class="tag urgent">CR</span>' : ''}
+              ${cr > 0 ? `<span class="tag orange">${cr} pts</span>` : ''}
+            </div>
+            <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;">
+              ${s.rollNo ? 'Roll #' + Portal.escapeHtml(s.rollNo) + ' · ' : ''}PRN ${Portal.escapeHtml(s.prn || "-")} · ${Portal.escapeHtml(s.email || "-")}
+            </div>
           </div>
-          <button class="btn btn-danger btn-sm" onclick="removeWl('${Portal.escapeHtml(key)}')">Remove</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            ${!s.isCr ? `<button class="btn btn-yellow btn-sm" onclick="quickMakeCr('${Portal.escapeHtml(s.section)}', '${Portal.escapeHtml(s.prn || '')}', '${Portal.escapeHtml(s.email || '')}', '${Portal.escapeHtml(s.name || '')}')">Make CR</button>` : ''}
+            ${s.prn && cr > 0 ? `<button class="btn btn-orange btn-sm" onclick="resetCredits('${Portal.escapeHtml(s.prn)}', '${Portal.escapeHtml(s.name || s.prn)}')">Reset Credits</button>` : ''}
+            <button class="btn btn-danger btn-sm" onclick="removeWl('${Portal.escapeHtml(key)}')">Remove</button>
+          </div>
         </div>`;
-    }).join("");
+    }).join("") || `<div class="mono" style="font-size:12px;color:var(--muted);">No matching students.</div>`;
+  }
+
+  async function assignCr(e) {
+    e.preventDefault();
+    await Portal.api("/api/admin/section-cr", {
+      method: "POST",
+      body: {
+        section: document.getElementById("crSecSel").value,
+        prn: document.getElementById("crPrnIn").value,
+        email: document.getElementById("crEmailIn").value,
+        name: document.getElementById("crNameIn").value
+      }
+    });
+    e.target.reset();
+    loadOverview();
+  }
+
+  async function quickMakeCr(section, prn, email, name) {
+    if (!confirm(`Make ${name} (${prn || email}) the CR for Section ${section}?`)) return;
+    await Portal.api("/api/admin/section-cr", {
+      method: "POST",
+      body: { section, prn, email, name }
+    });
+    loadOverview();
+  }
+
+  async function revokeCr(section, key) {
+    if (!confirm(`Revoke CR role for ${key} in Section ${section}?`)) return;
+    await Portal.api(`/api/admin/section-cr/${encodeURIComponent(section)}/${encodeURIComponent(key)}`, { method: "DELETE" });
+    loadOverview();
+  }
+
+  async function resetCredits(prn, label) {
+    if (!confirm(`Reset Helper Credits for ${label} (${prn}) to 0?`)) return;
+    await Portal.api(`/api/admin/credits/reset/${encodeURIComponent(prn)}`, { method: "POST" });
+    loadOverview();
+  }
+
+  async function resetByPrn(e) {
+    e.preventDefault();
+    const prn = document.getElementById("resetPrnInput").value.trim();
+    if (!prn) return;
+    if (!confirm(`Reset Helper Credits for PRN ${prn} to 0?`)) return;
+    await Portal.api(`/api/admin/credits/reset/${encodeURIComponent(prn)}`, { method: "POST" });
+    e.target.reset();
+    loadOverview();
+  }
+
+  async function resetAllCredits() {
+    if (!confirm("Reset helper credits for all students to 0?")) return;
+    await Portal.api("/api/admin/credits/reset-all", { method: "POST" });
+    loadOverview();
   }
 
   async function addWl(e) {
@@ -106,6 +277,8 @@
     await Portal.api("/api/cr/whitelist", {
       method: "POST",
       body: {
+        section: document.getElementById("aSec").value,
+        rollNo: document.getElementById("aRoll").value,
         name: document.getElementById("aName").value,
         prn: document.getElementById("aPrn").value,
         email: document.getElementById("aEmail").value
@@ -116,7 +289,7 @@
   }
 
   async function removeWl(key) {
-    if (!confirm(`Remove ${key} from Section I access list?`)) return;
+    if (!confirm(`Remove ${key} from access list?`)) return;
     await Portal.api(`/api/cr/whitelist/${encodeURIComponent(key)}`, { method: "DELETE" });
     loadOverview();
   }

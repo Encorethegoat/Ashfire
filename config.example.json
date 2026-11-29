@@ -35,7 +35,7 @@
     "check_pfp": "/check-profile-image",
     "check_pfp_ignore": "check-profile-image",
     "profile_page": "/profile-page",
-    "pfp_primary": "/profile-image",
+    "pfp_primary": "/getStudentProfileImage.json?id=1&type=profile",
     "pfp_fallbacks": [
       "/profile-image"
     ],
@@ -52,5 +52,39 @@
       "/download-fallback"
     ],
     "student_submissions": "/student-submissions"
-  }
+  },
+  "default_subjects": [
+    {
+      "code": "CSE1001",
+      "name": "Applied Computational Mathematics"
+    },
+    {
+      "code": "CSE1002",
+      "name": "Basic Electrical and Electronics Engineering"
+    },
+    {
+      "code": "CSE1002P",
+      "name": "Basic Electrical and Electronics Engineering (Lab)"
+    },
+    {
+      "code": "CSE1003",
+      "name": "Computer Organization & Architecture"
+    },
+    {
+      "code": "CSE1004",
+      "name": "Fundamentals Web Technologies"
+    },
+    {
+      "code": "CSE1004P",
+      "name": "Fundamentals Web Technologies (Lab)"
+    },
+    {
+      "code": "CSE1005-I",
+      "name": "Python Programming"
+    },
+    {
+      "code": "CSE1005-IP",
+      "name": "Python Programming (Lab)"
+    }
+  ]
 }

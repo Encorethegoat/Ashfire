@@ -3,52 +3,56 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#181c24">
+<meta name="theme-color" content="#121216">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>AshFire — Sign In</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="shortcut icon" href="/favicon.ico">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.json">
 <link rel="stylesheet" href="/styles.css">
 <script src="/app_core.js"></script>
 </head>
 <body style="display:flex;align-items:center;justify-content:center;">
-  <div class="bento-card" style="width:100%;max-width:410px;">
-    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;gap:8px;">
-      <span class="tag">SECTION I</span>
+  <div class="bento-card" style="width:100%;max-width:430px;box-shadow:var(--shadow-lg);">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;gap:8px;flex-wrap:wrap;">
+      <div style="display:flex;align-items:center;gap:10px;">
+        <img src="/logo.png" alt="AshFire" class="brand-logo">
+        <span class="tag yellow">ASHFIRE</span>
+      </div>
       <div style="display:flex;gap:8px;">
-        <button id="crBox" type="button" class="btn btn-ghost btn-sm mono" onclick="setMode('cr')">CR?</button>
-        <button id="adminBox" type="button" class="btn btn-ghost btn-sm mono" onclick="setMode('admin')">Admin?</button>
+        <button id="crBox" type="button" class="btn btn-ghost btn-sm" onclick="setMode('cr')">Class Rep</button>
+        <button id="adminBox" type="button" class="btn btn-ghost btn-sm" onclick="setMode('admin')">Admin</button>
       </div>
     </div>
 
-    <h1 id="modeTitle" style="font-size:23px;margin-bottom:6px;">Student Sign In</h1>
-    <p id="modeSub" style="font-size:13.5px;color:var(--muted);margin-bottom:20px;line-height:1.45;">
-      Sign in to sync your attendance, marks, and deadlines.
+    <h1 id="modeTitle" style="font-size:28px;margin-bottom:6px;">Sign In</h1>
+    <p id="modeSub" style="font-size:13.5px;color:var(--muted);margin-bottom:20px;line-height:1.45;font-weight:600;">
+      Sign in with your university ERP credentials.
     </p>
 
     <form onsubmit="handleLogin(event)" style="display:flex;flex-direction:column;gap:12px;">
-      <input id="u" type="text" placeholder="Student ID or Email" required autocomplete="username">
+      <input id="u" type="text" placeholder="PRN or Email" required autocomplete="username">
       <input id="p" type="password" placeholder="Password" required autocomplete="current-password">
-      <button id="loginBtn" type="submit" class="btn" style="width:100%;min-height:46px;margin-top:4px;font-size:14px;">Sign In →</button>
+      <button id="loginBtn" type="submit" class="btn btn-orange" style="width:100%;min-height:48px;margin-top:4px;font-size:14px;">Sign In</button>
     </form>
 
-    <div id="errBox" style="display:none;margin-top:14px;padding:11px 12px;border-radius:12px;background:#2a1820;color:var(--pink);font-size:13px;line-height:1.4;"></div>
+    <div id="errBox" style="display:none;margin-top:14px;padding:11px 12px;border-radius:12px;border:2px solid var(--border);background:var(--pink);color:var(--ink);font-size:13px;font-weight:700;line-height:1.4;"></div>
   </div>
 
 <script>
   let mode = "student";
   function setMode(m) {
     mode = (mode === m) ? "student" : m;
-    document.getElementById("crBox").style.borderColor = mode === "cr" ? "var(--cyan)" : "var(--border)";
-    document.getElementById("crBox").style.color = mode === "cr" ? "var(--cyan)" : "var(--text)";
-    document.getElementById("adminBox").style.borderColor = mode === "admin" ? "var(--pink)" : "var(--border)";
-    document.getElementById("adminBox").style.color = mode === "admin" ? "var(--pink)" : "var(--text)";
+    document.getElementById("crBox").style.background = mode === "cr" ? "var(--cyan)" : "var(--card)";
+    document.getElementById("adminBox").style.background = mode === "admin" ? "var(--pink)" : "var(--card)";
 
-    const titles = { student: "Student Sign In", cr: "CR Portal Sign In", admin: "Admin Sign In" };
+    const titles = { student: "Sign In", cr: "Class Representative", admin: "Administration" };
     const subs = {
-      student: "Sign in to sync your attendance, marks, and deadlines.",
-      cr: "Authorized Class Representative access only.",
-      admin: "Authorized Administrator access only."
+      student: "Sign in with your university ERP credentials.",
+      cr: "Access restricted to assigned section representatives.",
+      admin: "Access restricted to portal administrators."
     };
     document.getElementById("modeTitle").textContent = titles[mode];
     document.getElementById("modeSub").textContent = subs[mode];
@@ -60,7 +64,7 @@
     const err = document.getElementById("errBox");
     err.style.display = "none";
     btn.disabled = true;
-    btn.textContent = "Syncing account...";
+    btn.textContent = "Signing in...";
     try {
       const res = await Portal.api("/api/portal/login", {
         method: "POST",
@@ -76,7 +80,7 @@
       err.textContent = ex.message;
       err.style.display = "block";
       btn.disabled = false;
-      btn.textContent = "Sign In →";
+      btn.textContent = "Sign In";
     }
   }
 </script>

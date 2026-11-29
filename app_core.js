@@ -1,27 +1,81 @@
+// Apply saved theme immediately (defaults to Dark Neo-Brutalism)
+(function initThemeEarly() {
+  const saved = localStorage.getItem("af_theme") || "dark";
+  document.documentElement.setAttribute("data-theme", saved);
+})();
+
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
 
+let _deferredInstallPrompt = null;
+window.addEventListener("beforeinstallprompt", e => {
+  e.preventDefault();
+  _deferredInstallPrompt = e;
+  if (window.Portal && Portal._onInstallPromptReady) {
+    Portal._onInstallPromptReady();
+  }
+});
+
+window.addEventListener("appinstalled", () => {
+  _deferredInstallPrompt = null;
+  localStorage.setItem("af_app_installed", "1");
+  const modal = document.getElementById("afInstallModal");
+  if (modal) modal.remove();
+});
+
 const Portal = {
+  _sse: null,
+  _pollTimer: null,
+  _seenAnnIds: new Set(),
+
   getToken: () => localStorage.getItem("af_token") || "",
   getRole: () => localStorage.getItem("af_role") || "student",
+  getSection: () => localStorage.getItem("af_section") || "I",
+  getTheme: () => localStorage.getItem("af_theme") || "dark",
+
+  setTheme(mode) {
+    const m = mode === "light" ? "light" : "dark";
+    localStorage.setItem("af_theme", m);
+    document.documentElement.setAttribute("data-theme", m);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute("content", m === "dark" ? "#121216" : "#f6ebd8");
+    document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
+      btn.textContent = m === "dark" ? "Light Theme" : "Dark Theme";
+    });
+  },
+
+  toggleTheme() {
+    this.setTheme(this.getTheme() === "dark" ? "light" : "dark");
+  },
+
   getData: () => {
     try { return JSON.parse(localStorage.getItem("af_data") || "null"); }
     catch { return null; }
   },
+
   saveSession(res) {
     if (res.token) localStorage.setItem("af_token", res.token);
     if (res.role) localStorage.setItem("af_role", res.role);
+    const sec = res.section || res.syncData?.profile?.section || "I";
+    localStorage.setItem("af_section", sec);
     localStorage.setItem("af_data", JSON.stringify({
       syncData: res.syncData,
+      subjects: res.subjects || [],
       announcements: res.announcements || [],
       crAssignments: res.crAssignments || []
     }));
   },
+
   logout() {
+    if (this._sse) { try { this._sse.close(); } catch {} }
+    if (this._pollTimer) clearInterval(this._pollTimer);
+    const savedTheme = this.getTheme();
     localStorage.clear();
+    localStorage.setItem("af_theme", savedTheme);
     window.location.href = "/login";
   },
+
   requireAuth(allowedRoles = null) {
     const tok = this.getToken();
     const role = this.getRole();
@@ -33,17 +87,42 @@ const Portal = {
       window.location.href = "/dashboard";
       return null;
     }
+    this.startAnnouncementListener();
+    this.scheduleInstallPopup();
     return this.getData();
   },
+
   escapeHtml(str) {
     return String(str || "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/"/g, "&quot;");
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
   },
+
+  bioBadgeHtml(title) {
+    if (!title) return "";
+    const t = String(title).trim();
+    let cls = "muted";
+    if (/helper\s*#1/i.test(t)) cls = "rank-1";
+    else if (/helper\s*#2/i.test(t)) cls = "rank-2";
+    else if (/helper\s*#3/i.test(t)) cls = "rank-3";
+    else if (/helper|contributor/i.test(t)) cls = "helper";
+    else if (/admin|class rep|^cr\b/i.test(t)) cls = "rank-2";
+    return `<span class="bio-badge ${cls}">${this.escapeHtml(t)}</span>`;
+  },
+
+  instaBadgeHtml(handle) {
+    const h = String(handle || "").trim().replace(/^@+/, "");
+    if (!h) return "";
+    const safe = this.escapeHtml(h);
+    return `<a href="https://instagram.com/${encodeURIComponent(h)}" target="_blank" rel="noopener" class="tag urgent" onclick="event.stopPropagation()" style="text-transform:none;">@${safe}</a>`;
+  },
+
   async api(url, opts = {}) {
     const headers = new Headers(opts.headers || {});
+    headers.set("ngrok-skip-browser-warning", "true");
     const tok = this.getToken();
     if (tok) headers.set("Authorization", `Bearer ${tok}`);
     const data = this.getData();
@@ -63,6 +142,7 @@ const Portal = {
     if (!r.ok) throw new Error(d.detail || d.error || "Request failed");
     return d;
   },
+
   async resync(btnEl = null) {
     const prev = btnEl ? btnEl.textContent : "";
     if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Syncing..."; }
@@ -75,29 +155,292 @@ const Portal = {
       if (btnEl) { btnEl.disabled = false; btnEl.textContent = prev || "Sync"; }
     }
   },
+
+  // -------------------------------------------------------------------
+  // REAL-TIME CR ANNOUNCEMENT NOTIFICATIONS (PHONE & LAPTOP)
+  // -------------------------------------------------------------------
+  _urlBase64ToUint8Array(base64String) {
+    const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+    const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+    const rawData = atob(base64);
+    const arr = new Uint8Array(rawData.length);
+    for (let i = 0; i < rawData.length; ++i) arr[i] = rawData.charCodeAt(i);
+    return arr;
+  },
+
+  async enableNotifications(btnEl = null) {
+    if (!("Notification" in window)) {
+      alert("Notifications are not supported in this browser.");
+      return;
+    }
+    if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Enabling..."; }
+    try {
+      const perm = await Notification.requestPermission();
+      if (perm !== "granted") {
+        alert("Notification permission was denied. Enable it in browser site settings.");
+        return;
+      }
+      // Try registering background Web Push if server has VAPID enabled
+      try {
+        const vapid = await this.api("/api/push/vapid-key");
+        if (vapid.enabled && vapid.publicKey && "serviceWorker" in navigator && "PushManager" in window) {
+          const reg = await navigator.serviceWorker.ready;
+          let sub = await reg.pushManager.getSubscription();
+          if (!sub) {
+            sub = await reg.pushManager.subscribe({
+              userVisibleOnly: true,
+              applicationServerKey: this._urlBase64ToUint8Array(vapid.publicKey)
+            });
+          }
+          await this.api("/api/push/subscribe", {
+            method: "POST",
+            body: { subscription: sub.toJSON() }
+          });
+        }
+      } catch {}
+
+      this.startAnnouncementListener();
+      this.showNotificationAlert({
+        id: "confirm-" + Date.now(),
+        title: "Alerts Enabled",
+        message: "You will now receive section announcements on this device.",
+        author: "AshFire"
+      });
+      this._updateNotifButtons();
+    } catch (e) {
+      alert(e.message || "Could not enable notifications.");
+    } finally {
+      if (btnEl) btnEl.disabled = false;
+      this._updateNotifButtons();
+    }
+  },
+
+  _updateNotifButtons() {
+    const granted = ("Notification" in window) && Notification.permission === "granted";
+    document.querySelectorAll("[data-notif-btn]").forEach(btn => {
+      btn.textContent = granted ? "Alerts On" : "Enable Alerts";
+      btn.classList.toggle("btn-mint", granted);
+      btn.classList.toggle("btn-ghost", !granted);
+    });
+  },
+
+  showToast(title, message, onClickUrl = "/dashboard") {
+    let stack = document.getElementById("afToastStack");
+    if (!stack) {
+      stack = document.createElement("div");
+      stack.id = "afToastStack";
+      stack.className = "af-toast-stack";
+      document.body.appendChild(stack);
+    }
+    const toast = document.createElement("div");
+    toast.className = "af-toast";
+    toast.innerHTML = `
+      <div class="mono" style="font-size:11px;font-weight:800;text-transform:uppercase;">${this.escapeHtml(title)}</div>
+      <div style="font-size:13px;font-weight:600;margin-top:3px;">${this.escapeHtml(message)}</div>
+    `;
+    toast.onclick = () => {
+      toast.remove();
+      if (onClickUrl && window.location.pathname !== onClickUrl) {
+        window.location.href = onClickUrl;
+      }
+    };
+    stack.appendChild(toast);
+    setTimeout(() => toast.remove(), 7000);
+  },
+
+  async showNotificationAlert(item) {
+    const title = item.title ? `Announcement: ${item.title}` : "New Announcement";
+    const body = item.message
+      ? `${item.message}${item.author ? " — " + item.author : ""}`
+      : "Check the dashboard for details.";
+
+    this.showToast(title, body, "/dashboard");
+
+    if (!("Notification" in window) || Notification.permission !== "granted") return;
+    try {
+      if ("serviceWorker" in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg && reg.showNotification) {
+          await reg.showNotification(title, {
+            body,
+            icon: "/icon-192.png",
+            badge: "/favicon.png",
+            tag: "ann-" + (item.id || Date.now()),
+            data: { url: "/dashboard" }
+          });
+          return;
+        }
+      }
+      new Notification(title, { body, icon: "/icon-192.png" });
+    } catch {}
+  },
+
+  startAnnouncementListener() {
+    const tok = this.getToken();
+    if (!tok || this._sse) return;
+
+    // Seed known announcement IDs from local cache so old ones don't re-notify
+    const cached = this.getData()?.announcements || [];
+    cached.forEach(a => { if (a.id) this._seenAnnIds.add(a.id); });
+
+    try {
+      const es = new EventSource(`/api/portal/events?token=${encodeURIComponent(tok)}`);
+      es.addEventListener("announcement", ev => {
+        try {
+          const payload = JSON.parse(ev.data || "{}");
+          const item = payload.item;
+          if (!item || (item.id && this._seenAnnIds.has(item.id))) return;
+          if (item.id) this._seenAnnIds.add(item.id);
+          this.showNotificationAlert(item);
+        } catch {}
+      });
+      es.onerror = () => {
+        // EventSource auto-reconnects; fallback poll also keeps alerts reliable
+      };
+      this._sse = es;
+    } catch {}
+
+    // Fallback poll every 45s in case proxy/mobile sleeps SSE
+    if (!this._pollTimer) {
+      this._pollTimer = setInterval(async () => {
+        if (!this.getToken()) return;
+        try {
+          const feed = await this.api("/api/portal/feed");
+          const list = feed.announcements || [];
+          if (!this._seenAnnIds.size && list.length) {
+            list.forEach(a => { if (a.id) this._seenAnnIds.add(a.id); });
+            return;
+          }
+          for (const a of list) {
+            if (a.id && !this._seenAnnIds.has(a.id)) {
+              this._seenAnnIds.add(a.id);
+              this.showNotificationAlert(a);
+            }
+          }
+        } catch {}
+      }, 45000);
+    }
+  },
+
+  // -------------------------------------------------------------------
+  // INSTALL APP / WEBAPK POPUP FOR HOME SCREEN
+  // -------------------------------------------------------------------
+  isStandalone() {
+    return window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
+  },
+
+  isIos() {
+    return /iphone|ipad|ipod/i.test(navigator.userAgent);
+  },
+
+  _onInstallPromptReady() {
+    const btn = document.getElementById("afInstallConfirmBtn");
+    if (btn) btn.textContent = "Install App";
+  },
+
+  scheduleInstallPopup() {
+    if (this.isStandalone() || localStorage.getItem("af_app_installed") === "1") return;
+    const dismissedAt = Number(localStorage.getItem("af_install_dismissed") || 0);
+    if (dismissedAt && Date.now() - dismissedAt < 24 * 3600 * 1000) return;
+    setTimeout(() => {
+      if (!document.getElementById("afInstallModal")) {
+        this.openInstallPopup(false);
+      }
+    }, 2500);
+  },
+
+  openInstallPopup(manual = true) {
+    if (this.isStandalone()) {
+      if (manual) alert("AshFire is already installed on your device.");
+      return;
+    }
+    const existing = document.getElementById("afInstallModal");
+    if (existing) existing.remove();
+
+    const ios = this.isIos();
+    const hasNative = !!_deferredInstallPrompt;
+    let bodyHtml = "";
+    if (hasNative) {
+      bodyHtml = `<p style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.45;">Install AshFire as a WebAPK on your home screen for one-tap access, offline loading, and instant announcement alerts.</p>`;
+    } else if (ios) {
+      bodyHtml = `
+        <div class="mono" style="font-size:12px;margin-top:10px;padding:10px;border:2px solid var(--border);border-radius:12px;background:var(--bg);line-height:1.5;">
+          1. Tap the <strong>Share</strong> icon in Safari.<br>
+          2. Select <strong>Add to Home Screen</strong>.<br>
+          3. Tap <strong>Add</strong> to install the shortcut.
+        </div>`;
+    } else {
+      bodyHtml = `
+        <div class="mono" style="font-size:12px;margin-top:10px;padding:10px;border:2px solid var(--border);border-radius:12px;background:var(--bg);line-height:1.5;">
+          Open your browser menu (<strong>⋮</strong>) and choose <strong>Install App</strong> or <strong>Add to Home Screen</strong>.
+        </div>`;
+    }
+
+    const wrap = document.createElement("div");
+    wrap.id = "afInstallModal";
+    wrap.className = "af-modal-backdrop";
+    wrap.innerHTML = `
+      <div class="af-modal-card">
+        <div style="display:flex;align-items:center;gap:12px;">
+          <img src="/icon-192.png" alt="AshFire" class="brand-logo" style="width:48px;height:48px;">
+          <div>
+            <h3 style="font-size:16px;">Install AshFire App</h3>
+            <div class="mono" style="font-size:11px;color:var(--muted);">Home Screen Shortcut &amp; WebAPK</div>
+          </div>
+        </div>
+        ${bodyHtml}
+        <div style="display:flex;gap:8px;margin-top:16px;justify-content:flex-end;flex-wrap:wrap;">
+          <button type="button" class="btn btn-ghost btn-sm" id="afInstallLaterBtn">Not Now</button>
+          ${hasNative ? `<button type="button" class="btn btn-mint btn-sm" id="afInstallConfirmBtn">Install App</button>` : `<button type="button" class="btn btn-yellow btn-sm" id="afInstallOkBtn">Got It</button>`}
+        </div>
+      </div>
+    `;
+    document.body.appendChild(wrap);
+
+    const dismiss = () => {
+      localStorage.setItem("af_install_dismissed", String(Date.now()));
+      wrap.remove();
+    };
+    wrap.querySelector("#afInstallLaterBtn").onclick = dismiss;
+    const okBtn = wrap.querySelector("#afInstallOkBtn");
+    if (okBtn) okBtn.onclick = dismiss;
+    const confirmBtn = wrap.querySelector("#afInstallConfirmBtn");
+    if (confirmBtn) {
+      confirmBtn.onclick = async () => {
+        if (!_deferredInstallPrompt) return dismiss();
+        _deferredInstallPrompt.prompt();
+        const choice = await _deferredInstallPrompt.userChoice;
+        _deferredInstallPrompt = null;
+        if (choice && choice.outcome === "accepted") {
+          localStorage.setItem("af_app_installed", "1");
+        }
+        wrap.remove();
+      };
+    }
+  },
+
   mountMobileDock(activeId) {
     document.body.classList.add("has-dock");
-    const role = this.getRole();
+    this.setTheme(this.getTheme());
+    this._updateNotifButtons();
+
     const icons = {
-      dashboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>`,
-      attendance: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`,
-      leaderboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>`,
-      cr: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`,
-      admin: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
-      logout: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>`
+      dashboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>`,
+      attendance: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`,
+      notes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>`,
+      leaderboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>`,
+      people: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
+      profile: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2"/></svg>`
     };
 
     const items = [
       { id: "dashboard", href: "/dashboard", label: "Home", icon: icons.dashboard },
-      { id: "attendance", href: "/attendance", label: "Classes", icon: icons.attendance },
-      { id: "leaderboard", href: "/leaderboard", label: "Rank", icon: icons.leaderboard }
+      { id: "attendance", href: "/attendance", label: "Courses", icon: icons.attendance },
+      { id: "notes", href: "/notes", label: "Notes", icon: icons.notes },
+      { id: "leaderboard", href: "/leaderboard", label: "Ranks", icon: icons.leaderboard },
+      { id: "people", href: "/people", label: "Directory", icon: icons.people },
+      { id: "profile", href: "/profile", label: "Profile", icon: icons.profile }
     ];
-    if (role === "cr") {
-      items.push({ id: "cr", href: "/cr", label: "CR", icon: icons.cr });
-    } else if (role === "admin") {
-      items.push({ id: "cr", href: "/cr", label: "CR", icon: icons.cr });
-      items.push({ id: "admin", href: "/admin", label: "Admin", icon: icons.admin });
-    }
 
     const nav = document.createElement("nav");
     nav.className = "mobile-dock";
@@ -106,12 +449,7 @@ const Portal = {
         ${it.icon}
         <span>${it.label}</span>
       </a>
-    `).join("") + `
-      <button type="button" class="dock-item" onclick="Portal.logout()">
-        ${icons.logout}
-        <span>Out</span>
-      </button>
-    `;
+    `).join("");
     document.body.appendChild(nav);
   }
 };

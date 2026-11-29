@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#121216">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Android 4x4 Widget — AshFire</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="shortcut icon" href="/favicon.ico">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.json">
+<link rel="stylesheet" href="/styles.css">
+<script src="/app_core.js"></script>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <div class="topbar-brand">
+        <a href="/dashboard"><img src="/logo.png" alt="AshFire" class="brand-logo"></a>
+        <div>
+          <h2>Android 4x4 Widget</h2>
+          <div class="mono" style="font-size:11.5px;color:var(--muted);font-weight:700;">Live home screen widget preview and Android connection setup</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn btn-ghost btn-sm" data-theme-toggle onclick="Portal.toggleTheme()">Light Theme</button>
+        <a href="/dashboard" class="btn btn-ghost btn-sm">Overview</a>
+      </div>
+    </div>
+
+    <div class="panel-grid">
+      <!-- Live 4x4 Android Widget Preview -->
+      <div class="bento-card" style="display:flex;flex-direction:column;align-items:center;justify-content:center;">
+        <div class="mono" style="font-size:11.5px;color:var(--muted);font-weight:800;margin-bottom:14px;">LIVE 4x4 ANDROID HOME WIDGET PREVIEW</div>
+        <div class="widget-frame-4x4">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <img src="/logo.png" alt="AshFire" style="width:24px;height:24px;border-radius:6px;border:1.5px solid #f4efe6;">
+              <span class="display" style="font-size:13px;color:#f4efe6;">ASHFIRE</span>
+            </div>
+            <span id="wUpdated" class="mono" style="font-size:10px;color:#a6a095;">Synced</span>
+          </div>
+
+          <div class="widget-grid-2x2">
+            <!-- Cell 1: Next Class -->
+            <div class="widget-cell" style="background:#60a5fa;color:#121216;">
+              <div class="mono" style="font-size:9.5px;font-weight:800;">NEXT CLASS</div>
+              <div id="wNextCode" class="display" style="font-size:16px;margin-top:4px;">-</div>
+              <div id="wNextName" style="font-size:11px;font-weight:700;line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">-</div>
+              <div id="wNextTime" class="mono" style="font-size:10px;font-weight:800;margin-top:4px;">-</div>
+            </div>
+
+            <!-- Cell 2: Attendance -->
+            <div class="widget-cell" style="background:#3ddc97;color:#121216;">
+              <div class="mono" style="font-size:9.5px;font-weight:800;">ATTENDANCE</div>
+              <div id="wAttPct" class="display" style="font-size:26px;">0%</div>
+              <div id="wAttSub" class="mono" style="font-size:10.5px;font-weight:800;">0 / 0 sessions</div>
+            </div>
+
+            <!-- Cell 3: Assignment -->
+            <div class="widget-cell" style="background:#ff6b9d;color:#121216;">
+              <div class="mono" style="font-size:9.5px;font-weight:800;">ASSIGNMENT</div>
+              <div id="wAsgnTitle" style="font-size:12.5px;font-weight:800;line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">None</div>
+              <div id="wAsgnDue" class="mono" style="font-size:10px;font-weight:800;">0 pending</div>
+            </div>
+
+            <!-- Cell 4: Class / Section -->
+            <div class="widget-cell" style="background:#f5c242;color:#121216;">
+              <div class="mono" style="font-size:9.5px;font-weight:800;">CLASS</div>
+              <div id="wSection" class="display" style="font-size:17px;">-</div>
+              <div id="wStudent" class="mono" style="font-size:10px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">-</div>
+              <div id="wCoursesCount" class="mono" style="font-size:10px;font-weight:800;">0 courses</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Widget API Token & Android Setup -->
+      <div class="bento-col">
+        <div class="bento-card">
+          <h3 style="margin-bottom:8px;">Personal Widget Feed URL</h3>
+          <p style="font-size:13px;color:var(--muted);margin-bottom:12px;line-height:1.45;">
+            Use this private URL in the included <strong>android_widget/</strong> Kotlin AppWidget (or KWGT / HTTP Shortcuts) to display your live 4x4 widget on Android.
+          </p>
+          <input id="widgetUrlBox" readonly class="mono" style="font-size:12px;margin-bottom:10px;" value="Loading...">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button class="btn btn-mint btn-sm" onclick="copyWidgetUrl()">Copy Widget URL</button>
+            <button class="btn btn-ghost btn-sm" onclick="loadWidgetData()">Refresh Preview</button>
+          </div>
+        </div>
+
+        <div class="bento-card">
+          <h3 style="margin-bottom:8px;">How to Add to Android Home Screen</h3>
+          <div class="mono" style="font-size:12px;line-height:1.65;color:var(--muted);">
+            1. Open the <strong>android_widget/</strong> folder included in this project.<br>
+            2. Copy the Kotlin provider, XML layout, and drawables into your Android Studio / Flutter Android app.<br>
+            3. Paste your personal Widget Feed URL into <code>AshFireWidgetProvider.kt</code>.<br>
+            4. Build the APK, long-press your Android home screen → <strong>Widgets</strong> → drag <strong>AshFire 4x4</strong> onto the screen.
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const state = Portal.requireAuth();
+  if (state) {
+    Portal.mountMobileDock("dashboard");
+    loadWidgetData();
+  }
+
+  async function loadWidgetData() {
+    try {
+      const tokRes = await Portal.api("/api/widget/token");
+      const fullUrl = window.location.origin + tokRes.endpointPath;
+      document.getElementById("widgetUrlBox").value = fullUrl;
+
+      const data = await Portal.api(tokRes.endpointPath);
+      const nc = data.nextClass || {};
+      const asgn = data.assignment || {};
+
+      document.getElementById("wUpdated").textContent = data.updatedAt || "Synced";
+      document.getElementById("wNextCode").textContent = nc.subjectCode || "-";
+      document.getElementById("wNextName").textContent = nc.subjectName || "No upcoming class";
+      document.getElementById("wNextTime").textContent = nc.schedule || "-";
+
+      document.getElementById("wAttPct").textContent = Number(data.attendancePct || 0).toFixed(1) + "%";
+      document.getElementById("wAttSub").textContent = `${data.present || 0} / ${data.conducted || 0} sessions`;
+
+      document.getElementById("wAsgnTitle").textContent = asgn.title || "No pending tasks";
+      document.getElementById("wAsgnDue").textContent = asgn.pendingCount > 0
+        ? `${asgn.pendingCount} pending · ${asgn.dueDate || ""}`
+        : "All caught up";
+
+      document.getElementById("wSection").textContent = `SEC ${data.section || "-"}`;
+      document.getElementById("wStudent").textContent = `${data.rollNo ? "Roll " + data.rollNo + " · " : ""}${data.prn || ""}`;
+      document.getElementById("wCoursesCount").textContent = `${data.coursesCount || 0} courses`;
+    } catch (e) {
+      alert(e.message);
+    }
+  }
+
+  function copyWidgetUrl() {
+    const box = document.getElementById("widgetUrlBox");
+    box.select();
+    navigator.clipboard?.writeText(box.value);
+    alert("Widget feed URL copied.");
+  }
+</script>
+</body>
+</html>

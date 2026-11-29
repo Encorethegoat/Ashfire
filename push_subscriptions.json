@@ -1,0 +1,15 @@
+[
+  {
+    "prn": "26013030053",
+    "section": "IBM CSF",
+    "subscription": {
+      "endpoint": "https://fcm.googleapis.com/fcm/send/dFjUZCDMzaQ:APA91bG4easK9DoodeWdHqb0Q99rAp2_9BIXx0Z9ig5361FQQIKmQvZ-kAA-Mc3V821uCYx8Ui92NAZlUPFdX474Y73UmA2vOzEi8DpfchfHdwq4kwr6tdxEwfPiPgExOk9eJ1G_e1ZC",
+      "expirationTime": null,
+      "keys": {
+        "p256dh": "BCSXx85KeYnMwRMyxVfX1vvc1ALvREEEWTAHVPJHYTI4rWluE0j0Womi0Ln3Y7ZidXJ53QuY8ax8WWAX-D9KEZQ",
+        "auth": "omnn4vXaqs3deys7fWZ1Cw"
+      }
+    },
+    "updatedAt": "30 Nov, 12:15 AM"
+  }
+]

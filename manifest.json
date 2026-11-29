@@ -1,15 +1,60 @@
 {
+  "id": "/",
   "name": "AshFire Section I",
   "short_name": "AshFire",
+  "description": "AshFire Section I Student Portal — Attendance, Marks, Deadlines, Shared Notes & Helper Leaderboard",
   "start_url": "/login",
+  "scope": "/",
   "display": "standalone",
-  "background_color": "#11141b",
-  "theme_color": "#181c24",
+  "orientation": "portrait",
+  "background_color": "#141418",
+  "theme_color": "#141418",
   "icons": [
     {
-      "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxOTIgMTkyIj48cmVjdCB3aWR0aD0iMTkyIiBoZWlnaHQ9IjE5MiIgcng9IjQ0IiBmaWxsPSIjMTgxYzI0Ii8+PHRleHQgeD0iNTAlIiB5PSI1NSUiIGRvbWluYW50LWJhc2VsaW5lPSJtaWRkbGUiIHRleHQtYW5jaG9yPSJtaWRkbGUiIGZpbGw9IiM3ZGNmZmYiIGZvbnQtZmFtaWx5PSJtb25vc3BhY2UiIGZvbnQtc2l6ZT0iODQiIGZvbnQtd2VpZ2h0PSI4MDAiPkFGPC90ZXh0Pjwvc3ZnPg==",
+      "src": "/icon-192.png",
       "sizes": "192x192",
-      "type": "image/svg+xml"
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Overview",
+      "short_name": "Overview",
+      "url": "/dashboard"
+    },
+    {
+      "name": "Courses & Deadlines",
+      "short_name": "Courses",
+      "url": "/attendance"
+    },
+    {
+      "name": "Shared Notes",
+      "short_name": "Notes",
+      "url": "/notes"
+    },
+    {
+      "name": "4x4 Widget",
+      "short_name": "Widget",
+      "url": "/widget"
     }
   ]
 }
