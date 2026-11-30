@@ -109,10 +109,30 @@ _SSE_LOCK = threading.Lock()
 # =====================================================================
 # --- SUPABASE PERSISTENT CLOUD STORAGE (OPTIONAL, AUTO-ENABLED VIA ENV VARS) ---
 SUPABASE_URL = (os.getenv("SUPABASE_URL") or CFG.get("supabase_url") or "").strip().rstrip("/")
-SUPABASE_KEY = (os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_KEY") or CFG.get("supabase_service_key") or "").strip()
+SUPABASE_KEY = (
+    os.getenv("SUPABASE_SERVICE_KEY")
+    or os.getenv("SUPABASE_SECRET_KEY")
+    or os.getenv("SUPABASE_KEY")
+    or CFG.get("supabase_service_key")
+    or ""
+).strip()
 SUPABASE_BUCKET = (os.getenv("SUPABASE_BUCKET") or CFG.get("supabase_bucket") or "ashfire-notes").strip()
 _SB_HYDRATED: set = set()
 _SB_MEM_CACHE: Dict[str, Any] = {}
+# Only runtime user-data JSON files should sync to Supabase KV (not static whitelists/config)
+_SB_SYNC_FILES = {
+    "cr_announcements.json",
+    "cr_assignments.json",
+    "shared_notes.json",
+    "helper_credits.json",
+    "user_profiles.json",
+    "section_crs.json",
+    "leaderboard_cache.json",
+    "push_subscriptions.json",
+    "vapid_keys.json",
+    "widget_tokens.json",
+    "sync_snapshots.json",
+}
 
 
 def _sb_enabled() -> bool:
@@ -120,60 +140,70 @@ def _sb_enabled() -> bool:
 
 
 def _sb_headers(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
-    h = {
-        "apikey": SUPABASE_KEY,
-        "Authorization": f"Bearer {SUPABASE_KEY}",
-    }
+    # New Supabase secret keys (sb_secret_...) MUST be sent ONLY in `apikey` header
+    # (sending them in Authorization: Bearer triggers an Invalid JWT 401 error).
+    # Legacy service_role JWT keys (eyJ...) use both `apikey` and `Authorization: Bearer`.
+    h: Dict[str, str] = {"apikey": SUPABASE_KEY}
+    if not SUPABASE_KEY.startswith("sb_"):
+        h["Authorization"] = f"Bearer {SUPABASE_KEY}"
     if extra:
         h.update(extra)
     return h
 
 
-def _sb_kv_get(key: str) -> Tuple[bool, Any]:
+def _sb_kv_get(key: str) -> Tuple[bool, bool, Any]:
+    """Returns (request_ok, found, value)."""
     if not _sb_enabled():
-        return False, None
+        return False, False, None
     try:
         r = requests.get(
             f"{SUPABASE_URL}/rest/v1/ashfire_kv",
             params={"key": f"eq.{key}", "select": "value"},
             headers=_sb_headers({"Accept": "application/json"}),
-            timeout=8,
+            timeout=10,
         )
         if r.status_code == 200:
             rows = r.json()
             if isinstance(rows, list) and len(rows) > 0:
-                return True, rows[0].get("value")
-    except Exception:
-        pass
-    return False, None
+                return True, True, rows[0].get("value")
+            return True, False, None
+        print(f"[Supabase] KV GET '{key}' failed ({r.status_code}): {r.text[:200]}", flush=True)
+    except Exception as ex:
+        print(f"[Supabase] KV GET '{key}' error: {ex}", flush=True)
+    return False, False, None
 
 
-def _sb_kv_set(key: str, value: Any):
+def _sb_kv_set(key: str, value: Any) -> bool:
     if not _sb_enabled():
-        return
+        return False
     try:
-        requests.post(
+        r = requests.post(
             f"{SUPABASE_URL}/rest/v1/ashfire_kv",
+            params={"on_conflict": "key"},
             headers=_sb_headers({
                 "Content-Type": "application/json",
-                "Prefer": "resolution=merge-duplicates",
+                "Prefer": "resolution=merge-duplicates,return=minimal",
             }),
             json={
                 "key": key,
                 "value": value,
                 "updated_at": datetime.now(IST).isoformat(),
             },
-            timeout=10,
+            timeout=12,
         )
-    except Exception:
-        pass
+        if r.status_code in (200, 201, 204):
+            return True
+        print(f"[Supabase] KV SET '{key}' failed ({r.status_code}): {r.text[:200]}", flush=True)
+    except Exception as ex:
+        print(f"[Supabase] KV SET '{key}' error: {ex}", flush=True)
+    return False
 
 
 def _sb_storage_upload(stored_name: str, file_bytes: bytes, mime_type: str = "application/octet-stream"):
     if not _sb_enabled():
         return
     try:
-        requests.post(
+        r = requests.post(
             f"{SUPABASE_URL}/storage/v1/object/{SUPABASE_BUCKET}/{quote(stored_name)}",
             headers=_sb_headers({
                 "Content-Type": mime_type or "application/octet-stream",
@@ -182,8 +212,10 @@ def _sb_storage_upload(stored_name: str, file_bytes: bytes, mime_type: str = "ap
             data=file_bytes,
             timeout=30,
         )
-    except Exception:
-        pass
+        if r.status_code not in (200, 201):
+            print(f"[Supabase] Storage upload '{stored_name}' failed ({r.status_code}): {r.text[:200]}", flush=True)
+    except Exception as ex:
+        print(f"[Supabase] Storage upload '{stored_name}' error: {ex}", flush=True)
 
 
 def _sb_storage_download(stored_name: str) -> Optional[bytes]:
@@ -197,8 +229,8 @@ def _sb_storage_download(stored_name: str) -> Optional[bytes]:
         )
         if r.status_code == 200 and r.content:
             return r.content
-    except Exception:
-        pass
+    except Exception as ex:
+        print(f"[Supabase] Storage download '{stored_name}' error: {ex}", flush=True)
     return None
 
 
@@ -217,17 +249,19 @@ def _sb_storage_delete(stored_name: str):
 
 def _read_json(path: Path, default: Any) -> Any:
     key = path.name
+    use_sb = _sb_enabled() and key in _SB_SYNC_FILES
     with _DATA_LOCK:
-        if _sb_enabled() and key not in _SB_HYDRATED:
-            found, val = _sb_kv_get(key)
-            _SB_HYDRATED.add(key)
-            if found and val is not None:
-                _SB_MEM_CACHE[key] = val
-                try:
-                    path.write_text(json.dumps(val, indent=2, ensure_ascii=False), encoding="utf-8")
-                except Exception:
-                    pass
-                return val
+        if use_sb and key not in _SB_HYDRATED:
+            req_ok, found, val = _sb_kv_get(key)
+            if req_ok:
+                _SB_HYDRATED.add(key)
+                if found and val is not None:
+                    _SB_MEM_CACHE[key] = val
+                    try:
+                        path.write_text(json.dumps(val, indent=2, ensure_ascii=False), encoding="utf-8")
+                    except Exception:
+                        pass
+                    return val
         if key in _SB_MEM_CACHE:
             return _SB_MEM_CACHE[key]
         if path.exists():
@@ -249,8 +283,25 @@ def _write_json(path: Path, data: Any):
             path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
         except Exception:
             pass
-    if _sb_enabled():
-        threading.Thread(target=_sb_kv_set, args=(key, data), daemon=True).start()
+    if _sb_enabled() and key in _SB_SYNC_FILES:
+        # Write synchronously for critical small files so data is guaranteed persisted before response returns
+        if key in ("cr_announcements.json", "cr_assignments.json", "section_crs.json", "user_profiles.json", "helper_credits.json", "shared_notes.json"):
+            _sb_kv_set(key, data)
+        else:
+            threading.Thread(target=_sb_kv_set, args=(key, data), daemon=True).start()
+
+
+@app.on_event("startup")
+def _verify_supabase_on_startup():
+    if not _sb_enabled():
+        print("[Supabase] Not configured (using local disk only).", flush=True)
+        return
+    req_ok, found, val = _sb_kv_get("cr_announcements.json")
+    if req_ok:
+        cnt = len(val) if isinstance(val, list) else 0
+        print(f"[Supabase] Connected OK ({SUPABASE_URL}) — {cnt} saved announcements found.", flush=True)
+    else:
+        print(f"[Supabase] WARNING: Could not reach ashfire_kv table. Check SUPABASE_URL / SUPABASE_SERVICE_KEY.", flush=True)
 
 
 def normalize_section(sec: Optional[str]) -> str:
