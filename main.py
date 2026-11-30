@@ -107,19 +107,150 @@ _SSE_LOCK = threading.Lock()
 # =====================================================================
 # 2. JSON STORAGE, MULTI-SECTION WHITELIST, PER-SECTION CR & PROFILES
 # =====================================================================
+# --- SUPABASE PERSISTENT CLOUD STORAGE (OPTIONAL, AUTO-ENABLED VIA ENV VARS) ---
+SUPABASE_URL = (os.getenv("SUPABASE_URL") or CFG.get("supabase_url") or "").strip().rstrip("/")
+SUPABASE_KEY = (os.getenv("SUPABASE_SERVICE_KEY") or os.getenv("SUPABASE_KEY") or CFG.get("supabase_service_key") or "").strip()
+SUPABASE_BUCKET = (os.getenv("SUPABASE_BUCKET") or CFG.get("supabase_bucket") or "ashfire-notes").strip()
+_SB_HYDRATED: set = set()
+_SB_MEM_CACHE: Dict[str, Any] = {}
+
+
+def _sb_enabled() -> bool:
+    return bool(SUPABASE_URL and SUPABASE_KEY)
+
+
+def _sb_headers(extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    h = {
+        "apikey": SUPABASE_KEY,
+        "Authorization": f"Bearer {SUPABASE_KEY}",
+    }
+    if extra:
+        h.update(extra)
+    return h
+
+
+def _sb_kv_get(key: str) -> Tuple[bool, Any]:
+    if not _sb_enabled():
+        return False, None
+    try:
+        r = requests.get(
+            f"{SUPABASE_URL}/rest/v1/ashfire_kv",
+            params={"key": f"eq.{key}", "select": "value"},
+            headers=_sb_headers({"Accept": "application/json"}),
+            timeout=8,
+        )
+        if r.status_code == 200:
+            rows = r.json()
+            if isinstance(rows, list) and len(rows) > 0:
+                return True, rows[0].get("value")
+    except Exception:
+        pass
+    return False, None
+
+
+def _sb_kv_set(key: str, value: Any):
+    if not _sb_enabled():
+        return
+    try:
+        requests.post(
+            f"{SUPABASE_URL}/rest/v1/ashfire_kv",
+            headers=_sb_headers({
+                "Content-Type": "application/json",
+                "Prefer": "resolution=merge-duplicates",
+            }),
+            json={
+                "key": key,
+                "value": value,
+                "updated_at": datetime.now(IST).isoformat(),
+            },
+            timeout=10,
+        )
+    except Exception:
+        pass
+
+
+def _sb_storage_upload(stored_name: str, file_bytes: bytes, mime_type: str = "application/octet-stream"):
+    if not _sb_enabled():
+        return
+    try:
+        requests.post(
+            f"{SUPABASE_URL}/storage/v1/object/{SUPABASE_BUCKET}/{quote(stored_name)}",
+            headers=_sb_headers({
+                "Content-Type": mime_type or "application/octet-stream",
+                "x-upsert": "true",
+            }),
+            data=file_bytes,
+            timeout=30,
+        )
+    except Exception:
+        pass
+
+
+def _sb_storage_download(stored_name: str) -> Optional[bytes]:
+    if not _sb_enabled():
+        return None
+    try:
+        r = requests.get(
+            f"{SUPABASE_URL}/storage/v1/object/{SUPABASE_BUCKET}/{quote(stored_name)}",
+            headers=_sb_headers(),
+            timeout=30,
+        )
+        if r.status_code == 200 and r.content:
+            return r.content
+    except Exception:
+        pass
+    return None
+
+
+def _sb_storage_delete(stored_name: str):
+    if not _sb_enabled():
+        return
+    try:
+        requests.delete(
+            f"{SUPABASE_URL}/storage/v1/object/{SUPABASE_BUCKET}/{quote(stored_name)}",
+            headers=_sb_headers(),
+            timeout=10,
+        )
+    except Exception:
+        pass
+
+
 def _read_json(path: Path, default: Any) -> Any:
+    key = path.name
     with _DATA_LOCK:
+        if _sb_enabled() and key not in _SB_HYDRATED:
+            found, val = _sb_kv_get(key)
+            _SB_HYDRATED.add(key)
+            if found and val is not None:
+                _SB_MEM_CACHE[key] = val
+                try:
+                    path.write_text(json.dumps(val, indent=2, ensure_ascii=False), encoding="utf-8")
+                except Exception:
+                    pass
+                return val
+        if key in _SB_MEM_CACHE:
+            return _SB_MEM_CACHE[key]
         if path.exists():
             try:
-                return json.loads(path.read_text(encoding="utf-8"))
+                val = json.loads(path.read_text(encoding="utf-8"))
+                _SB_MEM_CACHE[key] = val
+                return val
             except Exception:
                 pass
         return default
 
 
 def _write_json(path: Path, data: Any):
+    key = path.name
     with _DATA_LOCK:
-        path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        _SB_MEM_CACHE[key] = data
+        _SB_HYDRATED.add(key)
+        try:
+            path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+    if _sb_enabled():
+        threading.Thread(target=_sb_kv_set, args=(key, data), daemon=True).start()
 
 
 def normalize_section(sec: Optional[str]) -> str:
@@ -2016,6 +2147,7 @@ def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(requir
     safe_name = re.sub(r'[\x00-\x1f\\/:*?"<>|]', "_", req.fileName.strip() or "note.pdf")
     stored_name = f"{note_id}_{safe_name}"
     (UPLOADS_DIR / stored_name).write_bytes(file_bytes)
+    _sb_storage_upload(stored_name, file_bytes, req.mimeType or "application/octet-stream")
 
     item = {
         "id": note_id,
@@ -2051,7 +2183,15 @@ def download_shared_note(note_id: str, user: Dict[str, Any] = Depends(require_us
     if user["role"] != "admin" and n_sec != normalize_section(user["section"]):
         raise HTTPException(status_code=403, detail="You can only download notes from your own section.")
 
-    fpath = UPLOADS_DIR / target.get("storedName", "")
+    stored_name = target.get("storedName", "")
+    fpath = UPLOADS_DIR / stored_name
+    if not fpath.exists() and stored_name:
+        remote_bytes = _sb_storage_download(stored_name)
+        if remote_bytes:
+            try:
+                fpath.write_bytes(remote_bytes)
+            except Exception:
+                pass
     if not fpath.exists():
         raise HTTPException(status_code=404, detail="File missing on server.")
 
@@ -2096,12 +2236,15 @@ def delete_shared_note(note_id: str, user: Dict[str, Any] = Depends(require_user
     is_sec_cr = user["role"] == "cr" and n_sec == normalize_section(user["section"])
     if not is_owner and not is_sec_cr and user["role"] != "admin":
         raise HTTPException(status_code=403, detail="Only the uploader, section CR, or Admin can delete this.")
-    fpath = UPLOADS_DIR / target.get("storedName", "")
+    stored_name = target.get("storedName", "")
+    fpath = UPLOADS_DIR / stored_name
     if fpath.exists():
         try:
             fpath.unlink()
         except Exception:
             pass
+    if stored_name:
+        threading.Thread(target=_sb_storage_delete, args=(stored_name,), daemon=True).start()
     notes = [n for n in notes if n.get("id") != note_id]
     _write_json(SHARED_NOTES_FILE, notes)
     return {"ok": True}
