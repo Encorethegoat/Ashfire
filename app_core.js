@@ -28,6 +28,7 @@ const Portal = {
   _sse: null,
   _pollTimer: null,
   _seenAnnIds: new Set(),
+  _seenAsgnIds: new Set(),
 
   getToken: () => localStorage.getItem("af_token") || "",
   getRole: () => localStorage.getItem("af_role") || "student",
@@ -39,7 +40,7 @@ const Portal = {
     localStorage.setItem("af_theme", m);
     document.documentElement.setAttribute("data-theme", m);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", m === "dark" ? "#121216" : "#f6ebd8");
+    if (meta) meta.setAttribute("content", m === "dark" ? "#070709" : "#f6ebd8");
     document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
       btn.textContent = m === "dark" ? "Light Theme" : "Dark Theme";
     });
@@ -59,6 +60,35 @@ const Portal = {
     if (res.role) localStorage.setItem("af_role", res.role);
     const sec = res.section || res.syncData?.profile?.section || "I";
     localStorage.setItem("af_section", sec);
+
+    // Detect newly appeared pending ERP assignments and ring notification
+    const prevRaw = localStorage.getItem("af_seen_erp_asgns");
+    const newErpAsgns = (res.syncData && res.syncData.assignments) || [];
+    const currentKeys = newErpAsgns.map(a => String(a.id || `${a.subjectCode}:${a.title}`));
+    if (prevRaw) {
+      try {
+        const prevSet = new Set(JSON.parse(prevRaw));
+        const newlyAdded = newErpAsgns.filter(a => {
+          const k = String(a.id || `${a.subjectCode}:${a.title}`);
+          return !prevSet.has(k) && a.isPending && !this.isDeadlineOverdue(a);
+        });
+        if (newlyAdded.length) {
+          const first = newlyAdded[0];
+          setTimeout(() => {
+            this.showAssignmentAlert({
+              id: "erp-" + (first.id || Date.now()),
+              title: first.title,
+              subject: first.subjectCode,
+              dueDate: first.dueDate || "Check deadline"
+            });
+          }, 900);
+        }
+      } catch {}
+    }
+    if (currentKeys.length) {
+      localStorage.setItem("af_seen_erp_asgns", JSON.stringify(currentKeys));
+    }
+
     localStorage.setItem("af_data", JSON.stringify({
       syncData: res.syncData,
       subjects: res.subjects || [],
@@ -99,6 +129,23 @@ const Portal = {
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;")
       .replace(/'/g, "&#39;");
+  },
+
+  isDeadlineOverdue(item) {
+    if (!item) return false;
+    if (item.isPending === false) return false;
+    if (item.isOverdue === true) return true;
+    const now = Date.now();
+    if (typeof item.dueTs === "number" && item.dueTs > 0) {
+      return item.dueTs < now;
+    }
+    const raw = String(item.dueDate || "").trim();
+    if (!raw || /^(no due date|n\/a|-|none|tbd)$/i.test(raw)) return false;
+    const parsed = Date.parse(raw);
+    if (!Number.isNaN(parsed)) {
+      return parsed < now;
+    }
+    return false;
   },
 
   bioBadgeHtml(title) {
@@ -157,8 +204,32 @@ const Portal = {
   },
 
   // -------------------------------------------------------------------
-  // REAL-TIME CR ANNOUNCEMENT NOTIFICATIONS (PHONE & LAPTOP)
+  // NOTIFICATION RING + REAL-TIME ANNOUNCEMENT & ASSIGNMENT ALERTS
   // -------------------------------------------------------------------
+  playNotificationRing() {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const now = ctx.currentTime;
+      const notes = [880, 1174.66]; // Crisp A5 -> D6 chime
+      notes.forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(freq, now + i * 0.14);
+        gain.gain.setValueAtTime(0.001, now + i * 0.14);
+        gain.gain.exponentialRampToValueAtTime(0.18, now + i * 0.14 + 0.02);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + i * 0.14 + 0.32);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now + i * 0.14);
+        osc.stop(now + i * 0.14 + 0.34);
+      });
+      setTimeout(() => { try { ctx.close(); } catch {} }, 800);
+    } catch {}
+  },
+
   _urlBase64ToUint8Array(base64String) {
     const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
     const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
@@ -180,7 +251,6 @@ const Portal = {
         alert("Notification permission was denied. Enable it in browser site settings.");
         return;
       }
-      // Try registering background Web Push if server has VAPID enabled
       try {
         const vapid = await this.api("/api/push/vapid-key");
         if (vapid.enabled && vapid.publicKey && "serviceWorker" in navigator && "PushManager" in window) {
@@ -203,7 +273,7 @@ const Portal = {
       this.showNotificationAlert({
         id: "confirm-" + Date.now(),
         title: "Alerts Enabled",
-        message: "You will now receive section announcements on this device.",
+        message: "You will now receive announcement and assignment alerts on this device.",
         author: "AshFire"
       });
       this._updateNotifButtons();
@@ -245,17 +315,10 @@ const Portal = {
       }
     };
     stack.appendChild(toast);
-    setTimeout(() => toast.remove(), 7000);
+    setTimeout(() => toast.remove(), 7500);
   },
 
-  async showNotificationAlert(item) {
-    const title = item.title ? `Announcement: ${item.title}` : "New Announcement";
-    const body = item.message
-      ? `${item.message}${item.author ? " — " + item.author : ""}`
-      : "Check the dashboard for details.";
-
-    this.showToast(title, body, "/dashboard");
-
+  async _fireOsNotification(title, body, tag, url) {
     if (!("Notification" in window) || Notification.permission !== "granted") return;
     try {
       if ("serviceWorker" in navigator) {
@@ -265,8 +328,9 @@ const Portal = {
             body,
             icon: "/icon-192.png",
             badge: "/favicon.png",
-            tag: "ann-" + (item.id || Date.now()),
-            data: { url: "/dashboard" }
+            vibrate: [180, 80, 180],
+            tag,
+            data: { url }
           });
           return;
         }
@@ -275,13 +339,35 @@ const Portal = {
     } catch {}
   },
 
+  async showNotificationAlert(item) {
+    const title = item.title ? `Announcement: ${item.title}` : "New Announcement";
+    const body = item.message
+      ? `${item.message}${item.author ? " — " + item.author : ""}`
+      : "Check the dashboard for details.";
+
+    this.playNotificationRing();
+    this.showToast(title, body, "/dashboard");
+    await this._fireOsNotification(title, body, "ann-" + (item.id || Date.now()), "/dashboard");
+  },
+
+  async showAssignmentAlert(item) {
+    const title = item.title ? `New Assignment: ${item.title}` : "New Assignment";
+    const parts = [item.subject, item.dueDate ? `Due ${item.dueDate}` : ""].filter(Boolean);
+    const body = parts.join(" · ") || "Check Courses & Assignments for details.";
+
+    this.playNotificationRing();
+    this.showToast(title, body, "/attendance#deadlines");
+    await this._fireOsNotification(title, body, "asgn-" + (item.id || Date.now()), "/attendance#deadlines");
+  },
+
   startAnnouncementListener() {
     const tok = this.getToken();
     if (!tok || this._sse) return;
 
-    // Seed known announcement IDs from local cache so old ones don't re-notify
-    const cached = this.getData()?.announcements || [];
-    cached.forEach(a => { if (a.id) this._seenAnnIds.add(a.id); });
+    const cachedAnns = this.getData()?.announcements || [];
+    cachedAnns.forEach(a => { if (a.id) this._seenAnnIds.add(a.id); });
+    const cachedAsgns = this.getData()?.crAssignments || [];
+    cachedAsgns.forEach(x => { if (x.id) this._seenAsgnIds.add(x.id); });
 
     try {
       const es = new EventSource(`/api/portal/events?token=${encodeURIComponent(tok)}`);
@@ -294,27 +380,45 @@ const Portal = {
           this.showNotificationAlert(item);
         } catch {}
       });
-      es.onerror = () => {
-        // EventSource auto-reconnects; fallback poll also keeps alerts reliable
-      };
+      es.addEventListener("assignment", ev => {
+        try {
+          const payload = JSON.parse(ev.data || "{}");
+          const item = payload.item;
+          if (!item || (item.id && this._seenAsgnIds.has(item.id))) return;
+          if (item.id) this._seenAsgnIds.add(item.id);
+          this.showAssignmentAlert(item);
+        } catch {}
+      });
+      es.onerror = () => {};
       this._sse = es;
     } catch {}
 
-    // Fallback poll every 45s in case proxy/mobile sleeps SSE
     if (!this._pollTimer) {
       this._pollTimer = setInterval(async () => {
         if (!this.getToken()) return;
         try {
           const feed = await this.api("/api/portal/feed");
-          const list = feed.announcements || [];
-          if (!this._seenAnnIds.size && list.length) {
-            list.forEach(a => { if (a.id) this._seenAnnIds.add(a.id); });
-            return;
+          const anns = feed.announcements || [];
+          if (!this._seenAnnIds.size && anns.length) {
+            anns.forEach(a => { if (a.id) this._seenAnnIds.add(a.id); });
+          } else {
+            for (const a of anns) {
+              if (a.id && !this._seenAnnIds.has(a.id)) {
+                this._seenAnnIds.add(a.id);
+                this.showNotificationAlert(a);
+              }
+            }
           }
-          for (const a of list) {
-            if (a.id && !this._seenAnnIds.has(a.id)) {
-              this._seenAnnIds.add(a.id);
-              this.showNotificationAlert(a);
+
+          const asgns = feed.crAssignments || [];
+          if (!this._seenAsgnIds.size && asgns.length) {
+            asgns.forEach(x => { if (x.id) this._seenAsgnIds.add(x.id); });
+          } else {
+            for (const x of asgns) {
+              if (x.id && !this._seenAsgnIds.has(x.id)) {
+                this._seenAsgnIds.add(x.id);
+                this.showAssignmentAlert(x);
+              }
             }
           }
         } catch {}
@@ -361,7 +465,7 @@ const Portal = {
     const hasNative = !!_deferredInstallPrompt;
     let bodyHtml = "";
     if (hasNative) {
-      bodyHtml = `<p style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.45;">Install AshFire as a WebAPK on your home screen for one-tap access, offline loading, and instant announcement alerts.</p>`;
+      bodyHtml = `<p style="font-size:13px;color:var(--muted);margin-top:8px;line-height:1.45;">Install AshFire as a WebAPK on your home screen for one-tap access, offline loading, and instant announcement &amp; assignment alerts.</p>`;
     } else if (ios) {
       bodyHtml = `
         <div class="mono" style="font-size:12px;margin-top:10px;padding:10px;border:2px solid var(--border);border-radius:12px;background:var(--bg);line-height:1.5;">
@@ -424,13 +528,15 @@ const Portal = {
     this.setTheme(this.getTheme());
     this._updateNotifButtons();
 
+    const role = this.getRole();
     const icons = {
       dashboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>`,
       attendance: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`,
       notes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>`,
       leaderboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>`,
       people: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
-      profile: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2"/></svg>`
+      profile: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2"/></svg>`,
+      cr: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3 7h7l-5.5 4.5L18.5 21 12 16.5 5.5 21l2-7.5L2 9h7z"/></svg>`
     };
 
     const items = [
@@ -441,6 +547,9 @@ const Portal = {
       { id: "people", href: "/people", label: "Directory", icon: icons.people },
       { id: "profile", href: "/profile", label: "Profile", icon: icons.profile }
     ];
+    if (role === "cr") {
+      items.splice(5, 0, { id: "cr", href: "/cr", label: "CR", icon: icons.cr });
+    }
 
     const nav = document.createElement("nav");
     nav.className = "mobile-dock";

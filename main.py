@@ -389,6 +389,52 @@ def get_custom_profile(prn: str) -> Dict[str, str]:
     }
 
 
+def _is_prn_like_name(val: Optional[str]) -> bool:
+    s = str(val or "").strip()
+    if not s or s in ("-", "Student", "student", "N/A"):
+        return True
+    if "@" in s:
+        return True
+    if re.fullmatch(r"\d{6,}", s):
+        return True
+    if re.fullmatch(r"student\s+\d{6,}", s, re.IGNORECASE):
+        return True
+    return False
+
+
+def _resolve_display_name(raw_name: Optional[str], prn: str = "", identifier: str = "") -> str:
+    cand = " ".join(str(raw_name or "").split()).strip()
+    if cand and not _is_prn_like_name(cand):
+        return cand
+    rec = find_student_record(identifier, prn) or {}
+    rec_name = " ".join(str(rec.get("name") or "").split()).strip()
+    if rec_name and not _is_prn_like_name(rec_name):
+        return rec_name
+    for m in CFG.get("default_whitelist", []):
+        if (prn and str(m.get("prn") or "").strip() == str(prn).strip()) or (
+            identifier and str(m.get("email") or "").strip().lower() == str(identifier).strip().lower()
+        ):
+            m_name = " ".join(str(m.get("name") or "").split()).strip()
+            if m_name and not _is_prn_like_name(m_name):
+                return m_name
+    return cand or str(prn or identifier or "Student").strip()
+
+
+def _get_primary_admin_contact() -> Dict[str, str]:
+    admin_prn = next(iter(ADMIN_PRNS), "26013030053")
+    rec = find_student_record("", admin_prn) or {}
+    lb = _read_json(LEADERBOARD_FILE, {}).get(admin_prn, {})
+    custom = get_custom_profile(admin_prn)
+    name = _resolve_display_name(lb.get("name") or rec.get("name"), admin_prn)
+    avatar = lb.get("avatarUrl") or generate_initials_svg(name, admin_prn)
+    return {
+        "prn": admin_prn,
+        "name": name,
+        "avatarUrl": avatar,
+        "instagram": custom["instagram"],
+    }
+
+
 # =====================================================================
 # 3. AVATAR & HIGH-QUALITY PFP EXTRACTION
 # =====================================================================
@@ -494,15 +540,19 @@ def fetch_student_pfp_base64(session: requests.Session, academic_info: dict) -> 
                 info_obj = info_obj[0]
             if isinstance(info_obj, dict):
                 parts = [
-                    (info_obj.get("firstName") or info_obj.get("studFirstName") or "").strip(),
-                    (info_obj.get("middleName") or info_obj.get("studMiddleName") or "").strip(),
-                    (info_obj.get("lastName") or info_obj.get("studLastName") or "").strip(),
+                    str(info_obj.get("firstName") or info_obj.get("studFirstName") or info_obj.get("studentFirstName") or info_obj.get("fName") or "").strip(),
+                    str(info_obj.get("middleName") or info_obj.get("studMiddleName") or info_obj.get("studentMiddleName") or info_obj.get("mName") or "").strip(),
+                    str(info_obj.get("lastName") or info_obj.get("studLastName") or info_obj.get("studentLastName") or info_obj.get("lName") or "").strip(),
                 ]
-                constructed = " ".join(p for p in parts if p).strip()
-                if constructed:
+                constructed = " ".join(p for p in parts if p and p.lower() != "null").strip()
+                if constructed and not _is_prn_like_name(constructed):
                     full_name = constructed
-                elif info_obj.get("studentName") or info_obj.get("studName"):
-                    full_name = str(info_obj.get("studentName") or info_obj.get("studName")).strip()
+                else:
+                    for nk in ("studentFullName", "fullName", "studentName", "studName", "nameOnMarksheet", "name"):
+                        nv = str(info_obj.get(nk) or "").strip()
+                        if nv and nv.lower() != "null" and not _is_prn_like_name(nv):
+                            full_name = nv
+                            break
 
                 for k, v in info_obj.items():
                     if isinstance(v, str) and v.strip():
@@ -994,7 +1044,7 @@ def sync_student_account(username: str, password: str, target_pct: float = 75.0)
 
     pfp_uri, full_name = fetch_student_pfp_base64(session, academic_info)
     student_prn = str(academic_info.get("studUniqueNo", "-")).strip()
-    display_name = full_name or student_prn
+    display_name = _resolve_display_name(full_name, student_prn, username)
     if not pfp_uri:
         pfp_uri = generate_initials_svg(display_name, student_prn)
 
@@ -1223,7 +1273,7 @@ def _update_leaderboard_cache(sync_data: Dict[str, Any]):
         "prn": prn,
         "rollNo": str(rec.get("rollNo") or ""),
         "section": sec,
-        "name": prof.get("name") or prn,
+        "name": _resolve_display_name(prof.get("name"), prn),
         "avatarUrl": prof.get("avatarUrl") or generate_initials_svg(prof.get("name") or prn, prn),
         "marksObtained": round(obt, 2),
         "marksMax": round(denom, 2),
@@ -1273,7 +1323,7 @@ def compute_helper_rankings(section: Optional[str] = None) -> Tuple[List[Dict[st
             lb_entry = lb.get(prn, {})
             wl_entry = wl_by_prn.get(prn, {})
             prof_entry = profiles.get(prn, {})
-            name = lb_entry.get("name") or fallback_name or wl_entry.get("name") or prn
+            name = _resolve_display_name(lb_entry.get("name") if not _is_prn_like_name(lb_entry.get("name")) else (fallback_name if not _is_prn_like_name(fallback_name) else wl_entry.get("name")), prn)
             avatar = lb_entry.get("avatarUrl") or fallback_avatar or generate_initials_svg(name, prn)
             stats[prn] = {
                 "prn": prn,
@@ -1381,7 +1431,7 @@ def _save_widget_snapshot(prn: str, section: str, sync_data: Dict[str, Any]):
 
     snap = {
         "prn": prn,
-        "studentName": prof.get("name") or prn,
+        "studentName": _resolve_display_name(prof.get("name"), prn),
         "section": normalize_section(section or prof.get("section") or "I"),
         "rollNo": str(prof.get("rollNo") or ""),
         "attendancePct": float(ov.get("current_pct", 0) or 0),
@@ -1503,6 +1553,25 @@ def broadcast_announcement_event(item: Dict[str, Any]):
     ).start()
 
 
+def broadcast_assignment_event(item: Dict[str, Any]):
+    sec_norm = "ALL" if str(item.get("section") or "").upper() == "ALL" else normalize_section(item.get("section") or "I")
+    msg = json.dumps({"type": "assignment", "item": item}, ensure_ascii=False)
+    with _SSE_LOCK:
+        for sub in list(_SSE_SUBSCRIBERS):
+            if sec_norm == "ALL" or sub["role"] == "admin" or sub["section"] == sec_norm:
+                try:
+                    sub["loop"].call_soon_threadsafe(sub["queue"].put_nowait, msg)
+                except Exception:
+                    pass
+    title = f"New Assignment: {item.get('title', 'Task')}"
+    body = f"{item.get('subject', '')} · Due {item.get('dueDate', 'Soon')} — {item.get('postedBy', 'CR')}"
+    threading.Thread(
+        target=_send_web_push_to_section,
+        args=(sec_norm, title, body, "/attendance#deadlines"),
+        daemon=True,
+    ).start()
+
+
 # =====================================================================
 # 5. PORTAL AUTH DEPENDENCIES & REQUEST MODELS
 # =====================================================================
@@ -1619,7 +1688,8 @@ def portal_login(req: LoginReq):
 
     sync_data = sync_student_account(u_in, pwd, 75.0)
     prn = str(sync_data["profile"].get("prn") or "").strip()
-    name = sync_data["profile"].get("name") or prn
+    name = _resolve_display_name(sync_data["profile"].get("name"), prn, u_in)
+    sync_data["profile"]["name"] = name
     avatar = sync_data["profile"].get("avatarUrl") or ""
 
     if not is_whitelisted(u_in, prn):
@@ -1739,6 +1809,7 @@ def portal_leaderboard(
         rec = find_student_record("", prn) or {}
         enriched = {
             **e,
+            "name": _resolve_display_name(e.get("name"), prn),
             "section": e_sec,
             "rollNo": str(rec.get("rollNo") or e.get("rollNo") or ""),
             "helperCredits": int(h.get("credits", 0)),
@@ -1786,7 +1857,7 @@ def portal_people(
         h_e = helper_by_prn.get(prn, {})
         prof = profiles.get(prn, {})
         role = resolve_role(email, prn)
-        name = lb_e.get("name") or s.get("name") or prn or email
+        name = _resolve_display_name(lb_e.get("name") if not _is_prn_like_name(lb_e.get("name")) else s.get("name"), prn, email)
         bio_title = h_e.get("bioTitle") or ("Admin" if role == "admin" else (f"CR · {s_sec}" if role == "cr" else f"Sec {s_sec}"))
         people_map[key] = {
             "rollNo": str(s.get("rollNo") or ""),
@@ -1824,13 +1895,15 @@ def _build_profile_payload(target_prn: str, viewer: Dict[str, Any]) -> Dict[str,
     lb = _read_json(LEADERBOARD_FILE, {}).get(prn, {})
     sec = normalize_section(rec.get("section") or lb.get("section") or "I")
 
-    if viewer["role"] != "admin" and sec != normalize_section(viewer["section"]):
+    role = resolve_role(rec.get("email", ""), prn)
+    is_target_admin = (role == "admin") or (prn in ADMIN_PRNS)
+    if viewer["role"] != "admin" and not is_target_admin and sec != normalize_section(viewer["section"]):
         raise HTTPException(status_code=403, detail="You can only view profiles in your own section.")
 
-    role = resolve_role(rec.get("email", ""), prn)
     bio_title, helper_credits, helper_rank = get_user_bio_title(prn, role, sec)
     custom = get_custom_profile(prn)
-    name = lb.get("name") or rec.get("name") or (viewer["name"] if prn == viewer["prn"] else prn)
+    cand_name = lb.get("name") if not _is_prn_like_name(lb.get("name")) else (rec.get("name") or (viewer["name"] if prn == viewer["prn"] else ""))
+    name = _resolve_display_name(cand_name, prn, rec.get("email", ""))
     avatar = lb.get("avatarUrl") or (viewer.get("avatarUrl") if prn == viewer["prn"] else "") or generate_initials_svg(name, prn)
 
     all_notes = _read_json(SHARED_NOTES_FILE, [])
@@ -1863,6 +1936,7 @@ def _build_profile_payload(target_prn: str, viewer: Dict[str, Any]) -> Dict[str,
         "isSelf": prn == str(viewer["prn"]).strip(),
         "uploads": user_notes,
         "uploadsCount": len(user_notes),
+        "adminContact": _get_primary_admin_contact(),
     }
 
 
@@ -2307,6 +2381,7 @@ def create_cr_assignment(req: CrAssignmentReq, user: Dict[str, Any] = Depends(re
     }
     items.insert(0, item)
     _write_json(CR_ASSIGNMENTS_FILE, items[:150])
+    broadcast_assignment_event(item)
     return {"ok": True, "item": item, "crAssignments": _filter_by_section(items, user["section"]) if user["role"] != "admin" else items}
 
 
@@ -2509,7 +2584,14 @@ async def portal_events_stream(token: str = Query(...)):
             while True:
                 try:
                     data = await asyncio.wait_for(q.get(), timeout=25.0)
-                    yield f"event: announcement\ndata: {data}\n\n"
+                    ev_name = "announcement"
+                    try:
+                        parsed_ev = json.loads(data)
+                        if parsed_ev.get("type") == "assignment":
+                            ev_name = "assignment"
+                    except Exception:
+                        pass
+                    yield f"event: {ev_name}\ndata: {data}\n\n"
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
         finally:

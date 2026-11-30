@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#121216">
+<meta name="theme-color" content="#070709">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>AshFire — Dashboard</title>
@@ -25,26 +25,27 @@
         </div>
       </div>
       <div class="topbar-actions">
+        <a id="topCrBtn" href="/cr" class="btn btn-pink btn-sm" style="display:none;background:var(--pink);">CR Panel</a>
+        <a id="topAdminBtn" href="/admin" class="btn btn-orange btn-sm" style="display:none;">Admin</a>
         <a href="/profile" class="btn btn-yellow btn-sm">Profile</a>
         <a href="/notes" class="btn btn-mint btn-sm">Upload Notes</a>
         <a href="/people" class="btn btn-cyan btn-sm">Directory</a>
         <button class="btn btn-ghost btn-sm" onclick="Portal.resync(this)">Sync</button>
-        <button class="btn btn-danger btn-sm" onclick="Portal.logout()">Sign Out</button>
       </div>
     </div>
 
     <div class="bento-grid">
-      <!-- Column 1: Profile Card (with Bio Title, Bio & IG) + Attendance Ring -->
+      <!-- Column 1: Profile Card + Attendance Ring -->
       <div class="bento-col profile-att-pair">
         <div class="bento-card card-pink" style="text-align:center;display:flex;flex-direction:column;justify-content:center;align-items:center;">
           <a href="/profile"><img id="pfp" class="squircle-pfp" src="" alt="Profile"></a>
           <h2 id="studentName" style="font-size:15px;word-break:break-word;">STUDENT</h2>
           <div id="studentId" class="mono" style="font-size:11px;font-weight:800;margin-top:4px;">PRN -</div>
           <div id="bioBadgeWrap" style="margin-top:8px;"></div>
-          <div id="helperCreditsLine" class="mono" style="font-size:11px;font-weight:800;margin-top:5px;">0 Helper Credits</div>
+          <div id="helperCreditsLine" class="mono" style="font-size:11px;font-weight:800;margin-top:5px;">0 credits</div>
           <div id="dashBio" style="font-size:11.5px;font-weight:600;margin-top:6px;line-height:1.35;word-break:break-word;"></div>
           <div id="dashInsta" style="margin-top:6px;"></div>
-          <a href="/profile" class="btn btn-ghost btn-sm" style="margin-top:8px;width:100%;">Edit Profile</a>
+          <a href="/profile" class="btn btn-ghost btn-sm" style="margin-top:10px;width:100%;">Edit Profile</a>
         </div>
 
         <div class="bento-card card-mint" style="text-align:center;display:flex;flex-direction:column;justify-content:center;">
@@ -59,20 +60,14 @@
             </svg>
             <div id="attPct" class="ring-val">0%</div>
           </div>
-          <div id="attSub" class="mono" style="font-size:11px;font-weight:800;margin-top:8px;">0 / 0 lectures</div>
+          <div id="attSub" class="mono" style="font-size:11px;font-weight:800;margin-top:8px;">0 / 0 sessions</div>
         </div>
       </div>
 
-      <!-- Column 2: Quick Retro Tiles + Desktop Nav -->
+      <!-- Column 2: Clean Desktop Navigation (4 colorful buttons removed) -->
       <div class="bento-col">
-        <div class="pill-grid">
-          <a href="/attendance" class="pill-btn bg-cyan">COURSES</a>
-          <a href="/notes" class="pill-btn bg-orange">NOTES</a>
-          <a href="/leaderboard" class="pill-btn bg-lav">RANK</a>
-          <a href="/people" class="pill-btn bg-pink">DIRECTORY</a>
-        </div>
-
         <div class="bento-card desktop-nav-card" style="flex:1;display:flex;flex-direction:column;justify-content:center;">
+          <div class="mono" style="font-size:10.5px;font-weight:800;color:var(--muted);margin-bottom:10px;text-align:center;letter-spacing:0.08em;">NAVIGATION</div>
           <div class="nav-links">
             <a href="/dashboard">Dashboard</a>
             <a href="/profile">Profile</a>
@@ -80,12 +75,13 @@
             <a href="/notes">Shared Notes</a>
             <a href="/leaderboard">Leaderboard</a>
             <a href="/people">Directory</a>
-            <a id="roleLink" href="#" style="display:none;background:var(--pink);">Portal</a>
+            <a id="crNavLink" href="/cr" style="display:none;background:var(--yellow);color:#070709;">CR Panel</a>
+            <a id="roleLink" href="#" style="display:none;background:var(--pink);color:#070709;">Portal</a>
           </div>
         </div>
       </div>
 
-      <!-- Column 3: Announcements + Upcoming Deadlines -->
+      <!-- Column 3: Announcements + Upcoming Deadlines (Overdue Removed) -->
       <div class="bento-col">
         <div class="bento-card" style="flex:1;">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
@@ -107,24 +103,17 @@
       <!-- Column 4: Calendar + Marks Snapshot -->
       <div class="bento-col">
         <div class="bento-card">
-          <div id="calMonth" class="display" style="text-align:center;font-size:14px;margin-bottom:12px;background:var(--yellow);border:2px solid var(--border);border-radius:999px;padding:6px;"></div>
+          <div id="calMonth" class="display" style="text-align:center;font-size:14px;margin-bottom:12px;background:var(--yellow);color:#070709;border:2px solid var(--border);border-radius:999px;padding:6px;"></div>
           <div id="calGrid" class="mono" style="display:grid;grid-template-columns:repeat(7,1fr);gap:6px;text-align:center;font-size:12px;font-weight:700;"></div>
         </div>
 
         <div class="bento-card card-orange">
           <div class="mono" style="font-size:11px;font-weight:800;margin-bottom:6px;">MARKS</div>
           <div id="marksVal" class="display" style="font-size:24px;">--</div>
-          <div id="pendingVal" class="mono" style="font-size:12px;font-weight:800;margin-top:6px;">0 pending assignments</div>
+          <div id="pendingVal" class="mono" style="font-size:12px;font-weight:800;margin-top:6px;">0 upcoming assignments</div>
           <div id="syncedAt" class="mono" style="font-size:10.5px;font-weight:700;margin-top:8px;"></div>
         </div>
       </div>
-    </div>
-
-    <div class="comic-strip">
-      <a href="/notes" class="comic-pill bg-orange">SHARED NOTES</a>
-      <a href="/leaderboard?tab=helper" class="comic-pill bg-cyan">HELPER RANKINGS</a>
-      <a href="/people" class="comic-pill bg-pink">CLASS DIRECTORY</a>
-      <a href="/profile" class="comic-pill bg-lav">STUDENT PROFILE</a>
     </div>
   </div>
 
@@ -148,17 +137,24 @@
     document.getElementById("attRing").style.strokeDashoffset = 276.46 * (1 - pct / 100);
 
     document.getElementById("marksVal").textContent = `${ov.marksObtained || 0} / ${ov.marksEvaluatedMax || ov.marksMax || 0}`;
-    document.getElementById("pendingVal").textContent = `${ov.assignmentsPending || 0} pending assignments`;
+    const activePendingCount = (syncData.assignments || []).filter(a => a.isPending && !Portal.isDeadlineOverdue(a)).length;
+    document.getElementById("pendingVal").textContent = `${activePendingCount} upcoming assignments`;
     if (syncData.syncedAt) {
       document.getElementById("syncedAt").textContent = `Updated ${syncData.syncedAt}`;
     }
 
     const role = Portal.getRole();
-    if (role === "cr" || role === "admin") {
+    if (role === "cr") {
+      document.getElementById("topCrBtn").style.display = "inline-flex";
+      document.getElementById("crNavLink").style.display = "block";
+    } else if (role === "admin") {
+      document.getElementById("topCrBtn").style.display = "inline-flex";
+      document.getElementById("topAdminBtn").style.display = "inline-flex";
+      document.getElementById("crNavLink").style.display = "block";
       const rl = document.getElementById("roleLink");
       rl.style.display = "block";
-      rl.href = role === "admin" ? "/admin" : "/cr";
-      rl.textContent = role === "admin" ? "Administration" : "CR Panel";
+      rl.href = "/admin";
+      rl.textContent = "Administration";
     }
 
     renderCalendar();
@@ -169,11 +165,15 @@
     try {
       const feed = await Portal.api("/api/portal/feed");
       if (feed.user) {
+        if (feed.user.name) {
+          document.getElementById("studentName").textContent = String(feed.user.name).toUpperCase();
+        }
         document.getElementById("bioBadgeWrap").innerHTML = Portal.bioBadgeHtml(feed.user.bioTitle || ("Sec " + feed.user.section));
         document.getElementById("helperCreditsLine").textContent = `${feed.user.helperCredits || 0} credits`;
         if (feed.user.bio) document.getElementById("dashBio").textContent = feed.user.bio;
         if (feed.user.instagram) document.getElementById("dashInsta").innerHTML = Portal.instaBadgeHtml(feed.user.instagram);
       }
+
       const anns = feed.announcements || [];
       document.getElementById("annCount").textContent = anns.length;
       document.getElementById("annList").innerHTML = anns.length
@@ -188,12 +188,17 @@
             </div>`).join("")
         : `<div class="mono" style="font-size:12px;color:var(--muted);">No announcements.</div>`;
 
-      const crAsgns = (feed.crAssignments || []).map(x => ({
-        title: x.title, subject: x.subject, dueDate: x.dueDate, link: x.downloadUrl
-      }));
-      const pendingSynced = syncedAssignments.filter(a => a.isPending).map(a => ({
-        title: a.title, subject: a.subjectCode, dueDate: a.dueDate || "No due date", link: ""
-      }));
+      // Filter out overdue deadlines from Upcoming Deadlines
+      const crAsgns = (feed.crAssignments || [])
+        .filter(x => !Portal.isDeadlineOverdue(x))
+        .map(x => ({
+          title: x.title, subject: x.subject, dueDate: x.dueDate, link: x.downloadUrl
+        }));
+      const pendingSynced = syncedAssignments
+        .filter(a => a.isPending && !Portal.isDeadlineOverdue(a))
+        .map(a => ({
+          title: a.title, subject: a.subjectCode, dueDate: a.dueDate || "No due date", link: ""
+        }));
       const combined = [...crAsgns, ...pendingSynced].slice(0, 6);
 
       document.getElementById("dueList").innerHTML = combined.length
@@ -205,7 +210,7 @@
               </div>
               ${d.link ? `<a href="${Portal.escapeHtml(d.link)}" target="_blank" class="tag">Download</a>` : `<span class="tag urgent">Pending</span>`}
             </div>`).join("")
-        : `<div class="mono" style="font-size:12px;font-weight:800;">No pending deadlines.</div>`;
+        : `<div class="mono" style="font-size:12px;font-weight:800;">No upcoming deadlines.</div>`;
     } catch {}
   }
 
@@ -219,7 +224,7 @@
     for (let i = 0; i < first; i++) html += `<span></span>`;
     for (let d = 1; d <= days; d++) {
       const isToday = d === now.getDate();
-      html += `<span style="${isToday ? 'background:var(--pink);border:2px solid var(--border);border-radius:8px;font-weight:800;' : ''}">${d}</span>`;
+      html += `<span style="${isToday ? 'background:var(--pink);color:#070709;border:2px solid var(--border);border-radius:8px;font-weight:800;' : ''}">${d}</span>`;
     }
     document.getElementById("calGrid").innerHTML = html;
   }

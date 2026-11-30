@@ -62,36 +62,49 @@
     const asgns = state.syncData.assignments || [];
     window._syncedAsgns = asgns;
     document.getElementById("syncAsgnList").innerHTML = asgns.length
-      ? asgns.map((a, idx) => `
-          <div class="bento-card" style="padding:14px 16px;">
+      ? asgns.map((a, idx) => {
+          const overdue = Portal.isDeadlineOverdue(a);
+          const badgeCls = overdue ? "overdue" : (a.isPending ? "urgent" : "safe");
+          const badgeTxt = overdue ? "OVERDUE" : a.status;
+          return `
+          <div class="bento-card ${overdue ? 'card-overdue' : ''}" style="padding:14px 16px;">
             <div class="item-row" style="padding:0;background:transparent;border:none;">
               <div class="item-main">
                 <strong style="font-size:15px;">${Portal.escapeHtml(a.title)}</strong>
                 <div class="mono" style="font-size:12px;color:var(--muted);margin-top:3px;">${Portal.escapeHtml(a.subjectCode)} · Due: ${Portal.escapeHtml(a.dueDate || "N/A")}</div>
+                ${overdue ? `<div class="mono" style="font-size:11px;color:var(--pink);margin-top:4px;font-weight:700;">Deadline passed — submission closed</div>` : ""}
               </div>
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 ${a.schemaId ? `<button class="btn btn-cyan btn-sm" onclick="toggleAssignmentFiles(${idx}, this)">Files</button>` : ""}
-                <span class="tag ${a.isPending ? 'urgent' : 'safe'}">${Portal.escapeHtml(a.status)}</span>
+                <span class="tag ${badgeCls}">${Portal.escapeHtml(badgeTxt)}</span>
               </div>
             </div>
             <div id="asgnFiles-${idx}" style="display:none;margin-top:12px;padding-top:12px;border-top:2px dashed var(--border);"></div>
-          </div>`).join("")
+          </div>`;
+        }).join("")
       : `<div class="bento-card" style="color:var(--muted);">No ERP assessments found.</div>`;
 
     Portal.api("/api/portal/feed").then(feed => {
       const list = feed.crAssignments || [];
       document.getElementById("crAsgnList").innerHTML = list.length
-        ? list.map(x => `
-            <div class="bento-card" style="padding:14px 16px;">
+        ? list.map(x => {
+            const overdue = Portal.isDeadlineOverdue(x);
+            return `
+            <div class="bento-card ${overdue ? 'card-overdue' : ''}" style="padding:14px 16px;">
               <div class="item-row" style="padding:0;background:transparent;border:none;">
                 <div class="item-main">
-                  <strong>${Portal.escapeHtml(x.title)}</strong>
+                  <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                    <strong>${Portal.escapeHtml(x.title)}</strong>
+                    ${overdue ? `<span class="tag overdue">OVERDUE</span>` : ""}
+                  </div>
                   <div class="mono" style="font-size:12px;color:var(--muted);margin-top:3px;">${Portal.escapeHtml(x.subject)} · Due: ${Portal.escapeHtml(x.dueDate)}</div>
+                  ${overdue ? `<div class="mono" style="font-size:11px;color:var(--pink);margin-top:4px;font-weight:700;">Deadline passed — closed</div>` : ""}
                   ${x.notes ? `<div style="font-size:12.5px;margin-top:5px;">${Portal.escapeHtml(x.notes)}</div>` : ""}
                 </div>
                 <a href="${Portal.escapeHtml(x.downloadUrl)}" target="_blank" class="btn btn-sm">Download</a>
               </div>
-            </div>`).join("")
+            </div>`;
+          }).join("")
         : `<div class="bento-card" style="color:var(--muted);">No section assignments posted.</div>`;
     });
   }
