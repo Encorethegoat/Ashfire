@@ -1,5 +1,8 @@
 fastapi
-uvicorn
+uvicorn[standard]
 requests
 openpyxl
 pydantic
+pywebpush
+py-vapid
+cryptography

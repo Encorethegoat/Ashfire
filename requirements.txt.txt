@@ -1,7 +1,0 @@
-fastapi
-uvicorn[standard]
-requests
-pydantic
-pywebpush
-py-vapid
-cryptography
