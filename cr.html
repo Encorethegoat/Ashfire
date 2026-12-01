@@ -30,10 +30,12 @@
     <div class="panel-grid" style="margin-bottom:18px;">
       <!-- Push Announcement -->
       <div class="bento-card">
-        <h3 style="margin-bottom:12px;color:var(--ink);">New Announcement</h3>
+        <h3 style="margin-bottom:12px;color:var(--text);">New Announcement</h3>
         <form onsubmit="postAnn(event)" style="display:flex;flex-direction:column;gap:10px;">
           <input id="annTitle" placeholder="Announcement Title" required>
           <textarea id="annMsg" rows="3" placeholder="Message for your section" required></textarea>
+          <label class="mono" style="font-size:11px;color:var(--muted);font-weight:700;">ANNOUNCEMENT / EVENT DATE</label>
+          <input id="annDate" type="date" required>
           <select id="annPrio">
             <option value="normal">Normal Priority</option>
             <option value="urgent">Urgent Priority</option>
@@ -44,7 +46,7 @@
 
       <!-- Push Assignment with Link -->
       <div class="bento-card">
-        <h3 style="margin-bottom:12px;color:var(--ink);">Post Assignment</h3>
+        <h3 style="margin-bottom:12px;color:var(--text);">Post Assignment</h3>
         <form onsubmit="postAsgn(event)" style="display:flex;flex-direction:column;gap:10px;">
           <input id="asTitle" placeholder="Assignment Title" required>
           <input id="asSubj" placeholder="Subject Name / Code" required>
@@ -57,7 +59,7 @@
 
       <!-- Add Student to Section I -->
       <div class="bento-card">
-        <h3 style="margin-bottom:12px;color:var(--ink);">Add Student</h3>
+        <h3 style="margin-bottom:12px;color:var(--text);">Add Student</h3>
         <form onsubmit="addStudent(event)" style="display:flex;flex-direction:column;gap:10px;margin-bottom:12px;">
           <input id="wlName" placeholder="Full Name" required>
           <input id="wlPrn" placeholder="PRN">
@@ -71,11 +73,11 @@
     <!-- Live Posted Items Management -->
     <div class="panel-grid">
       <div class="bento-card">
-        <h3 style="margin-bottom:12px;color:var(--ink);">Published Announcements</h3>
+        <h3 style="margin-bottom:12px;color:var(--text);">Published Announcements</h3>
         <div id="activeAnns" style="display:flex;flex-direction:column;gap:8px;max-height:300px;overflow-y:auto;"></div>
       </div>
       <div class="bento-card">
-        <h3 style="margin-bottom:12px;color:var(--ink);">Posted Assignments</h3>
+        <h3 style="margin-bottom:12px;color:var(--text);">Posted Assignments</h3>
         <div id="activeAsgns" style="display:flex;flex-direction:column;gap:8px;max-height:300px;overflow-y:auto;"></div>
       </div>
     </div>
@@ -84,6 +86,7 @@
 <script>
   if (Portal.requireAuth(["cr", "admin"])) {
     Portal.mountMobileDock("cr");
+    const dEl = document.getElementById("annDate"); if (dEl && !dEl.value) dEl.value = new Date().toISOString().slice(0, 10);
     refreshCrFeed();
   }
 
@@ -127,6 +130,7 @@
       body: {
         title: document.getElementById("annTitle").value,
         message: document.getElementById("annMsg").value,
+        eventDate: document.getElementById("annDate").value,
         priority: document.getElementById("annPrio").value
       }
     });

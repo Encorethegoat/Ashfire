@@ -1661,6 +1661,7 @@ class AnnouncementReq(BaseModel):
     message: str
     priority: str = "normal"
     section: Optional[str] = None
+    eventDate: Optional[str] = None
 
 
 class CrAssignmentReq(BaseModel):
@@ -2384,15 +2385,33 @@ def create_announcement(req: AnnouncementReq, user: Dict[str, Any] = Depends(req
         else normalize_section(user["section"])
     )
     items = _read_json(ANNOUNCEMENTS_FILE, [])
+    now_ist = datetime.now(IST)
+    raw_ev = (req.eventDate or "").strip()
+    ev_iso = ""
+    ev_label = ""
+    if raw_ev:
+        try:
+            dt_ev = datetime.strptime(raw_ev[:10], "%Y-%m-%d")
+            ev_iso = dt_ev.strftime("%Y-%m-%d")
+            ev_label = dt_ev.strftime("%d %b %Y")
+        except Exception:
+            ev_label = raw_ev
+    else:
+        ev_iso = now_ist.strftime("%Y-%m-%d")
+        ev_label = now_ist.strftime("%d %b %Y")
+
     item = {
         "id": uuid.uuid4().hex[:8],
         "section": target_sec,
         "title": req.title.strip(),
         "message": req.message.strip(),
         "priority": req.priority,
+        "eventDate": ev_label,
+        "eventDateIso": ev_iso,
         "author": user["name"],
         "role": user["role"].upper(),
-        "createdAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
+        "createdAt": now_ist.strftime("%d %b %Y, %I:%M %p"),
+        "createdAtIso": now_ist.isoformat(),
     }
     items.insert(0, item)
     _write_json(ANNOUNCEMENTS_FILE, items[:120])
@@ -2757,6 +2776,7 @@ def get_widget_summary(
         "latestAnnouncement": {
             "title": latest_ann.get("title") if latest_ann else "No announcements",
             "message": latest_ann.get("message") if latest_ann else "",
+            "eventDate": (latest_ann.get("eventDate") or "") if latest_ann else "",
             "createdAt": latest_ann.get("createdAt") if latest_ann else "",
         },
     }
