@@ -196,12 +196,12 @@
       const crAsgns = (feed.crAssignments || [])
         .filter(x => !Portal.isDeadlineOverdue(x))
         .map(x => ({
-          title: x.title, subject: x.subject, dueDate: x.dueDate, link: x.downloadUrl
+          title: x.title, subject: x.subject, dueDate: x.dueDate, dueTs: x.dueTs, notes: x.notes, downloadUrl: x.downloadUrl, link: x.downloadUrl
         }));
       const pendingSynced = syncedAssignments
         .filter(a => a.isPending && !Portal.isDeadlineOverdue(a))
         .map(a => ({
-          title: a.title, subject: a.subjectCode, dueDate: a.dueDate || "No due date", link: ""
+          title: a.title, subject: a.subjectCode, subjectName: a.subjectName, dueDate: a.dueDate || "No due date", dueTs: a.dueTs, description: a.description, link: ""
         }));
       const combined = [...crAsgns, ...pendingSynced].slice(0, 6);
 
@@ -212,7 +212,10 @@
                 <div style="font-size:13px;font-weight:700;">${Portal.escapeHtml(d.title)}</div>
                 <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(d.subject)} · ${Portal.escapeHtml(d.dueDate)}</div>
               </div>
-              ${d.link ? `<a href="${Portal.escapeHtml(d.link)}" target="_blank" class="tag">Download</a>` : `<span class="tag urgent">Pending</span>`}
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+                <a href="${Portal.escapeHtml(Portal.buildCalendarUrl(d))}" target="_blank" rel="noopener" class="tag yellow" title="Add to Google Calendar">+ Cal</a>
+                ${d.link ? `<a href="${Portal.escapeHtml(d.link)}" target="_blank" class="tag">Download</a>` : `<span class="tag urgent">Pending</span>`}
+              </div>
             </div>`).join("")
         : `<div class="mono" style="font-size:12px;font-weight:800;">No upcoming deadlines.</div>`;
     } catch {}

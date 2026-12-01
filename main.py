@@ -246,6 +246,64 @@ def _sb_storage_delete(stored_name: str):
     except Exception:
         pass
 
+# --- GOOGLE DRIVE APPS SCRIPT BRIDGE (FOR STUDENT-UPLOADED NOTES ONLY) ---
+GDRIVE_BRIDGE_URL = (os.getenv("GDRIVE_BRIDGE_URL") or CFG.get("gdrive_bridge_url") or "").strip()
+GDRIVE_BRIDGE_SECRET = (os.getenv("GDRIVE_BRIDGE_SECRET") or CFG.get("gdrive_bridge_secret") or "").strip()
+
+
+def _gdrive_enabled() -> bool:
+    return bool(GDRIVE_BRIDGE_URL and GDRIVE_BRIDGE_SECRET)
+
+
+def _gdrive_upload(file_name: str, mime_type: str, data_b64: str) -> Dict[str, str]:
+    try:
+        r = requests.post(
+            GDRIVE_BRIDGE_URL,
+            json={
+                "secret": GDRIVE_BRIDGE_SECRET,
+                "action": "upload",
+                "fileName": file_name,
+                "mimeType": mime_type or "application/octet-stream",
+                "dataBase64": data_b64,
+            },
+            timeout=45,
+            allow_redirects=True,
+        )
+        if r.status_code != 200:
+            raise HTTPException(status_code=502, detail=f"Google Drive bridge error ({r.status_code}).")
+        data = r.json()
+        if not data.get("ok") or not data.get("fileId"):
+            raise HTTPException(status_code=502, detail=f"Google Drive upload rejected: {data.get('error', 'unknown error')}")
+        fid = str(data["fileId"]).strip()
+        return {
+            "driveFileId": fid,
+            "driveDownloadUrl": str(data.get("downloadUrl") or f"https://drive.google.com/uc?export=download&id={fid}"),
+            "driveViewUrl": str(data.get("viewUrl") or f"https://drive.google.com/file/d/{fid}/view"),
+        }
+    except HTTPException:
+        raise
+    except Exception as ex:
+        raise HTTPException(status_code=502, detail=f"Google Drive bridge unreachable: {ex}")
+
+
+def _gdrive_delete(file_id: str):
+    if not _gdrive_enabled() or not file_id:
+        return
+    try:
+        requests.post(
+            GDRIVE_BRIDGE_URL,
+            json={
+                "secret": GDRIVE_BRIDGE_SECRET,
+                "action": "delete",
+                "fileId": file_id,
+            },
+            timeout=15,
+            allow_redirects=True,
+        )
+    except Exception:
+        pass
+
+
 
 def _read_json(path: Path, default: Any) -> Any:
     key = path.name
@@ -293,6 +351,8 @@ def _write_json(path: Path, data: Any):
 
 @app.on_event("startup")
 def _verify_supabase_on_startup():
+    if _gdrive_enabled():
+        print("[Google Drive] Student notes bridge configured OK.", flush=True)
     if not _sb_enabled():
         print("[Supabase] Not configured (using local disk only).", flush=True)
         return
@@ -2405,8 +2465,13 @@ def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(requir
     note_id = uuid.uuid4().hex[:10]
     safe_name = re.sub(r'[\x00-\x1f\\/:*?"<>|]', "_", req.fileName.strip() or "note.pdf")
     stored_name = f"{note_id}_{safe_name}"
-    (UPLOADS_DIR / stored_name).write_bytes(file_bytes)
-    _sb_storage_upload(stored_name, file_bytes, req.mimeType or "application/octet-stream")
+    drive_meta: Dict[str, str] = {}
+    if _gdrive_enabled():
+        # Upload exclusively to owner's Google Drive (bypass Render disk & Supabase Storage)
+        drive_meta = _gdrive_upload(stored_name, req.mimeType or "application/octet-stream", raw_b64)
+    else:
+        (UPLOADS_DIR / stored_name).write_bytes(file_bytes)
+        _sb_storage_upload(stored_name, file_bytes, req.mimeType or "application/octet-stream")
 
     item = {
         "id": note_id,
@@ -2417,6 +2482,9 @@ def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(requir
         "notes": req.notes.strip(),
         "fileName": safe_name,
         "storedName": stored_name,
+        "driveFileId": drive_meta.get("driveFileId", ""),
+        "driveDownloadUrl": drive_meta.get("driveDownloadUrl", ""),
+        "driveViewUrl": drive_meta.get("driveViewUrl", ""),
         "mimeType": req.mimeType or "application/octet-stream",
         "fileSize": len(file_bytes),
         "uploaderPrn": str(user["prn"]).strip(),
@@ -2432,7 +2500,11 @@ def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(requir
 
 
 @app.get("/api/notes/download/{note_id}")
-def download_shared_note(note_id: str, user: Dict[str, Any] = Depends(require_user)):
+def download_shared_note(
+    note_id: str,
+    mode: str = Query(default=""),
+    user: Dict[str, Any] = Depends(require_user),
+):
     notes = _read_json(SHARED_NOTES_FILE, [])
     target = next((n for n in notes if n.get("id") == note_id), None)
     if not target:
@@ -2441,6 +2513,43 @@ def download_shared_note(note_id: str, user: Dict[str, Any] = Depends(require_us
     n_sec = normalize_section(target.get("section") or "I")
     if user["role"] != "admin" and n_sec != normalize_section(user["section"]):
         raise HTTPException(status_code=403, detail="You can only download notes from your own section.")
+
+    drive_url = str(target.get("driveDownloadUrl") or "").strip()
+    if not drive_url and target.get("driveFileId"):
+        drive_url = f"https://drive.google.com/uc?export=download&id={target['driveFileId']}"
+
+    my_prn = str(user["prn"]).strip()
+    up_prn = str(target.get("uploaderPrn") or "").strip()
+    awarded = False
+
+    def _award_credit():
+        nonlocal awarded
+        if my_prn and up_prn:
+            dls = target.setdefault("downloads", [])
+            if not any(str(d.get("prn") or "").strip() == my_prn for d in dls):
+                dls.append({
+                    "prn": my_prn,
+                    "name": user["name"],
+                    "downloadedAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
+                })
+                _write_json(SHARED_NOTES_FILE, notes)
+
+                credits_db = _read_json(HELPER_CREDITS_FILE, {})
+                credits_db[up_prn] = int(credits_db.get(up_prn, 0) or 0) + 5
+                _write_json(HELPER_CREDITS_FILE, credits_db)
+                awarded = True
+
+    if drive_url:
+        _award_credit()
+        if mode == "link":
+            return {"driveUrl": drive_url, "awarded": awarded}
+        return Response(
+            status_code=302,
+            headers={
+                "Location": drive_url,
+                "X-Helper-Credit-Awarded": "5" if awarded else "0",
+            },
+        )
 
     stored_name = target.get("storedName", "")
     fpath = UPLOADS_DIR / stored_name
@@ -2454,25 +2563,7 @@ def download_shared_note(note_id: str, user: Dict[str, Any] = Depends(require_us
     if not fpath.exists():
         raise HTTPException(status_code=404, detail="File missing on server.")
 
-    my_prn = str(user["prn"]).strip()
-    up_prn = str(target.get("uploaderPrn") or "").strip()
-    awarded = False
-
-    if my_prn and up_prn:
-        dls = target.setdefault("downloads", [])
-        if not any(str(d.get("prn") or "").strip() == my_prn for d in dls):
-            dls.append({
-                "prn": my_prn,
-                "name": user["name"],
-                "downloadedAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
-            })
-            _write_json(SHARED_NOTES_FILE, notes)
-
-            credits_db = _read_json(HELPER_CREDITS_FILE, {})
-            credits_db[up_prn] = int(credits_db.get(up_prn, 0) or 0) + 5
-            _write_json(HELPER_CREDITS_FILE, credits_db)
-            awarded = True
-
+    _award_credit()
     safe = re.sub(r'[\x00-\x1f\\/:*?"<>|]', "_", target.get("fileName") or "file").strip() or "file"
     return Response(
         content=fpath.read_bytes(),
@@ -2502,7 +2593,10 @@ def delete_shared_note(note_id: str, user: Dict[str, Any] = Depends(require_user
             fpath.unlink()
         except Exception:
             pass
-    if stored_name:
+    drive_fid = str(target.get("driveFileId") or "").strip()
+    if drive_fid:
+        threading.Thread(target=_gdrive_delete, args=(drive_fid,), daemon=True).start()
+    elif stored_name:
         threading.Thread(target=_sb_storage_delete, args=(stored_name,), daemon=True).start()
     notes = [n for n in notes if n.get("id") != note_id]
     _write_json(SHARED_NOTES_FILE, notes)

@@ -222,22 +222,29 @@
     btn.disabled = true;
     btn.textContent = "Downloading...";
     try {
-      const r = await fetch(`/api/notes/download/${encodeURIComponent(id)}`, {
+      const r = await fetch(`/api/notes/download/${encodeURIComponent(id)}?mode=link`, {
         headers: { "Authorization": `Bearer ${Portal.getToken()}` }
       });
       if (!r.ok) {
         const err = await r.json().catch(() => ({}));
         throw new Error(err.detail || "Download failed.");
       }
-      const awarded = r.headers.get("X-Helper-Credit-Awarded") === "5";
-      const blob = await r.blob();
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = fileName || "note";
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-      if (awarded) {
-        loadNotes();
+      const ctype = (r.headers.get("Content-Type") || "").toLowerCase();
+      if (ctype.includes("application/json")) {
+        const data = await r.json();
+        if (data.driveUrl) {
+          window.open(data.driveUrl, "_blank", "noopener");
+        }
+        if (data.awarded) loadNotes();
+      } else {
+        const awarded = r.headers.get("X-Helper-Credit-Awarded") === "5";
+        const blob = await r.blob();
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = fileName || "note";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        if (awarded) loadNotes();
       }
     } catch (ex) {
       alert(ex.message);

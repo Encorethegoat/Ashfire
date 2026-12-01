@@ -131,6 +131,38 @@ const Portal = {
       .replace(/'/g, "&#39;");
   },
 
+
+  buildCalendarUrl(item) {
+    const title = `${item.subjectCode || item.subject || "Assignment"}: ${item.title || "Deadline"}`;
+    let endMs = Number(item.dueTs || 0);
+    if (!endMs && item.dueDate) {
+      const parsed = Date.parse(String(item.dueDate).replace(/,/g, ""));
+      if (!Number.isNaN(parsed)) endMs = parsed;
+    }
+    if (!endMs) {
+      // Fallback: tomorrow at 23:59 local time
+      const tmr = new Date(Date.now() + 24 * 3600 * 1000);
+      tmr.setHours(23, 59, 0, 0);
+      endMs = tmr.getTime();
+    }
+    const startMs = endMs - 60 * 60 * 1000;
+    const fmt = (ms) => new Date(ms).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+    const details = [
+      item.subjectName ? `Course: ${item.subjectName}` : (item.subject ? `Subject: ${item.subject}` : ""),
+      item.dueDate ? `Due: ${item.dueDate}` : "",
+      item.notes || item.description || "",
+      item.downloadUrl ? `Resource: ${item.downloadUrl}` : "",
+      "Added via AshFire"
+    ].filter(Boolean).join("\n");
+    const params = new URLSearchParams({
+      action: "TEMPLATE",
+      text: title,
+      dates: `${fmt(startMs)}/${fmt(endMs)}`,
+      details
+    });
+    return `https://calendar.google.com/calendar/render?${params.toString()}`;
+  },
+
   isDeadlineOverdue(item) {
     if (!item) return false;
     if (item.isPending === false) return false;
