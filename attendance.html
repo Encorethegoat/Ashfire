@@ -85,7 +85,7 @@
       : `<div class="bento-card" style="color:var(--muted);">No ERP assessments found.</div>`;
 
     Portal.api("/api/portal/feed").then(feed => {
-      const list = feed.crAssignments || [];
+      const list = (feed.crAssignments || []).filter(x => !Portal.isDeadlineOverdue(x));
       document.getElementById("crAsgnList").innerHTML = list.length
         ? list.map(x => {
             const overdue = Portal.isDeadlineOverdue(x);

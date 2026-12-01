@@ -2438,16 +2438,40 @@ def create_cr_assignment(req: CrAssignmentReq, user: Dict[str, Any] = Depends(re
         else normalize_section(user["section"])
     )
     items = _read_json(CR_ASSIGNMENTS_FILE, [])
+    raw_due = req.dueDate.strip()
+    due_label = raw_due
+    due_ts = None
+    due_iso = ""
+    if raw_due:
+        dt_due = None
+        for fmt in ("%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+            try:
+                parsed = datetime.strptime(raw_due[:19], fmt)
+                if fmt == "%Y-%m-%d":
+                    parsed = parsed.replace(hour=23, minute=59, second=59)
+                dt_due = parsed.replace(tzinfo=IST)
+                break
+            except ValueError:
+                continue
+        if not dt_due:
+            dt_due = _parse_date_text(raw_due)
+        if dt_due:
+            due_label = dt_due.strftime("%d %b %Y, %I:%M %p")
+            due_ts = int(dt_due.timestamp() * 1000)
+            due_iso = dt_due.isoformat()
+
     item = {
         "id": uuid.uuid4().hex[:8],
         "section": target_sec,
         "title": req.title.strip(),
         "subject": req.subject.strip(),
-        "dueDate": req.dueDate.strip(),
+        "dueDate": due_label,
+        "dueTs": due_ts,
+        "dueIso": due_iso,
         "downloadUrl": req.downloadUrl.strip(),
         "notes": req.notes.strip(),
         "postedBy": user["name"],
-        "createdAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
+        "createdAt": datetime.now(IST).strftime("%d %b %Y, %I:%M %p"),
     }
     items.insert(0, item)
     _write_json(CR_ASSIGNMENTS_FILE, items[:150])

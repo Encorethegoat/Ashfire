@@ -50,7 +50,8 @@
         <form onsubmit="postAsgn(event)" style="display:flex;flex-direction:column;gap:10px;">
           <input id="asTitle" placeholder="Assignment Title" required>
           <input id="asSubj" placeholder="Subject Name / Code" required>
-          <input id="asDue" placeholder="Due Date (e.g. 28 Nov, 11:59 PM)" required>
+          <label class="mono" style="font-size:11px;color:var(--muted);font-weight:700;">DEADLINE DATE &amp; TIME</label>
+          <input id="asDue" type="datetime-local" required>
           <input id="asUrl" type="url" placeholder="Resource URL" required>
           <input id="asNotes" placeholder="Instructions (optional)">
           <button class="btn" type="submit">Post Assignment</button>
@@ -87,6 +88,12 @@
   if (Portal.requireAuth(["cr", "admin"])) {
     Portal.mountMobileDock("cr");
     const dEl = document.getElementById("annDate"); if (dEl && !dEl.value) dEl.value = new Date().toISOString().slice(0, 10);
+    const dueEl = document.getElementById("asDue");
+    if (dueEl && !dueEl.value) {
+      const tmr = new Date(Date.now() + 24 * 3600 * 1000);
+      const pad = n => String(n).padStart(2, "0");
+      dueEl.value = `${tmr.getFullYear()}-${pad(tmr.getMonth()+1)}-${pad(tmr.getDate())}T23:59`;
+    }
     refreshCrFeed();
   }
 
