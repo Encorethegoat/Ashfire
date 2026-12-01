@@ -539,26 +539,75 @@ const Portal = {
       cr: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3 7h7l-5.5 4.5L18.5 21 12 16.5 5.5 21l2-7.5L2 9h7z"/></svg>`
     };
 
-    const items = [
+    const extraIcons = {
+      more: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>`,
+      widget: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>`,
+      admin: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 4v6c0 5-3.5 9.5-8 10-4.5-.5-8-5-8-10V6l8-4z"/></svg>`
+    };
+
+    // Primary 5-item mobile dock (clean, never clustered)
+    const primaryItems = [
       { id: "dashboard", href: "/dashboard", label: "Home", icon: icons.dashboard },
       { id: "attendance", href: "/attendance", label: "Courses", icon: icons.attendance },
       { id: "notes", href: "/notes", label: "Notes", icon: icons.notes },
-      { id: "leaderboard", href: "/leaderboard", label: "Ranks", icon: icons.leaderboard },
-      { id: "people", href: "/people", label: "Directory", icon: icons.people },
       { id: "profile", href: "/profile", label: "Profile", icon: icons.profile }
     ];
-    if (role === "cr") {
-      items.splice(5, 0, { id: "cr", href: "/cr", label: "CR", icon: icons.cr });
+
+    // Secondary items live in an expandable subrow right above the dock
+    const subrowItems = [
+      { id: "leaderboard", href: "/leaderboard", label: "Ranks", icon: icons.leaderboard },
+      { id: "people", href: "/people", label: "Directory", icon: icons.people },
+      { id: "widget", href: "/widget", label: "Widget", icon: extraIcons.widget }
+    ];
+    if (role === "cr" || role === "admin") {
+      subrowItems.push({ id: "cr", href: "/cr", label: "CR Panel", icon: icons.cr });
+    }
+    if (role === "admin") {
+      subrowItems.push({ id: "admin", href: "/admin", label: "Admin", icon: extraIcons.admin });
     }
 
-    const nav = document.createElement("nav");
-    nav.className = "mobile-dock";
-    nav.innerHTML = items.map(it => `
-      <a href="${it.href}" class="dock-item ${activeId === it.id ? 'active' : ''}">
+    const isSubActive = subrowItems.some(it => it.id === activeId);
+
+    const subrow = document.createElement("div");
+    subrow.className = "dock-subrow";
+    subrow.id = "dockSubrow";
+    subrow.innerHTML = subrowItems.map(it => `
+      <a href="${it.href}" class="dock-sub-link ${activeId === it.id ? 'active' : ''}">
         ${it.icon}
         <span>${it.label}</span>
       </a>
     `).join("");
+
+    const nav = document.createElement("nav");
+    nav.className = "mobile-dock";
+    nav.innerHTML = primaryItems.map(it => `
+      <a href="${it.href}" class="dock-item ${activeId === it.id ? 'active' : ''}">
+        ${it.icon}
+        <span>${it.label}</span>
+      </a>
+    `).join("") + `
+      <button type="button" class="dock-item ${isSubActive ? 'active' : ''}" id="dockMoreBtn" aria-expanded="false">
+        ${extraIcons.more}
+        <span>More</span>
+      </button>
+    `;
+
+    document.body.appendChild(subrow);
     document.body.appendChild(nav);
+
+    const moreBtn = document.getElementById("dockMoreBtn");
+    if (moreBtn) {
+      moreBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        const open = subrow.classList.toggle("open");
+        moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      });
+      document.addEventListener("click", (ev) => {
+        if (!subrow.contains(ev.target) && !moreBtn.contains(ev.target)) {
+          subrow.classList.remove("open");
+          moreBtn.setAttribute("aria-expanded", "false");
+        }
+      });
+    }
   }
 };

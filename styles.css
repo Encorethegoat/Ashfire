@@ -889,3 +889,188 @@ input:focus, textarea:focus, select:focus {
   overflow: hidden;
   box-shadow: 3px 3px 0 #000000;
 }
+
+
+/* === UI OPTIMIZATION: SUBROW TABS, SUBJECT CARDS & DOCK SUBROW === */
+.subrow-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 16px;
+  padding: 6px;
+  background: var(--card);
+  border: var(--bw) solid var(--border);
+  border-radius: 16px;
+  box-shadow: var(--shadow-sm);
+}
+
+.subrow-btn {
+  flex: 1 1 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 11.5px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.3px;
+  color: var(--text);
+  background: transparent;
+  border: 2px solid transparent;
+  cursor: pointer;
+  transition: transform 0.1s ease, background 0.12s ease;
+  white-space: nowrap;
+}
+
+.subrow-btn:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.subrow-btn.active {
+  background: var(--yellow);
+  color: #070709;
+  border-color: var(--border);
+  box-shadow: 2px 2px 0 #141414;
+}
+
+.subrow-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  background: rgba(255, 255, 255, 0.14);
+  color: inherit;
+}
+
+.subrow-btn.active .subrow-pill {
+  background: #070709;
+  color: #FFE14D;
+}
+
+.subject-card {
+  cursor: pointer;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.12s ease;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.subject-card:hover {
+  transform: translate(-2px, -2px);
+  box-shadow: 6px 6px 0 var(--border);
+}
+
+.subject-card:active {
+  transform: translate(1px, 1px);
+  box-shadow: 2px 2px 0 var(--border);
+}
+
+.subject-meta-row {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding-top: 8px;
+  border-top: 2px dashed rgba(245, 240, 230, 0.18);
+}
+
+.mini-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 800;
+  border: 1.5px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+}
+
+.mini-chip.accent-yellow { border-color: #FFE14D; color: #FFE14D; }
+.mini-chip.accent-cyan { border-color: #4DA3FF; color: #4DA3FF; }
+.mini-chip.accent-pink { border-color: #FF4D8D; color: #FF4D8D; }
+.mini-chip.accent-mint { border-color: #2EE69B; color: #2EE69B; }
+
+.subject-group-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--card);
+  border: var(--bw) solid var(--border);
+  border-radius: 14px;
+  cursor: pointer;
+  box-shadow: var(--shadow-sm);
+}
+
+.dock-subrow {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .dock-subrow {
+    position: fixed;
+    left: 12px;
+    right: 12px;
+    bottom: calc(82px + var(--safe-bottom));
+    background: var(--card);
+    border: var(--bw) solid var(--border);
+    border-radius: 18px;
+    padding: 8px;
+    box-shadow: var(--shadow-lg);
+    z-index: 1001;
+    display: none;
+    grid-template-columns: repeat(auto-fit, minmax(76px, 1fr));
+    gap: 6px;
+  }
+
+  .dock-subrow.open {
+    display: grid;
+  }
+
+  .dock-subrow .dock-sub-link {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 3px;
+    padding: 8px 4px;
+    border-radius: 12px;
+    background: var(--bg);
+    border: 2px solid var(--border);
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 9.5px;
+    font-weight: 800;
+    text-transform: uppercase;
+    color: var(--text);
+    text-decoration: none;
+  }
+
+  .dock-subrow .dock-sub-link.active {
+    background: var(--yellow);
+    color: #070709;
+  }
+
+  .dock-subrow .dock-sub-link svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .subrow-btn {
+    padding: 8px 8px;
+    font-size: 10.5px;
+  }
+}

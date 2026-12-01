@@ -1032,6 +1032,85 @@ def fetch_assignments_from_upstream(
     return normalized
 
 
+def fetch_course_materials_from_upstream(
+    session: requests.Session,
+    active_term: Dict[str, Any],
+    course_list: List[Dict[str, Any]],
+    att_list: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    batch_ids = str(active_term.get("subejctwiseBatchIds", ""))
+    stud_ids = str(active_term.get("subjectwiseStudentIds", ""))
+
+    course_by_enco_batch: Dict[str, Dict[str, Any]] = {}
+    enco_stud_list, enco_batch_list = [], []
+    for c in course_list:
+        if c.get("encoSubBatchId"):
+            course_by_enco_batch[str(c["encoSubBatchId"])] = c
+            enco_batch_list.append(str(c["encoSubBatchId"]))
+        if c.get("encoSubjectwiseStudentId"):
+            enco_stud_list.append(str(c["encoSubjectwiseStudentId"]))
+
+    att_name_by_batch = {
+        a.get("subjectwiseBatchId"): {
+            "subjectCode": a.get("subjectCode", ""),
+            "subjectName": a.get("subjectName", ""),
+        }
+        for a in att_list if a.get("subjectwiseBatchId") is not None
+    }
+
+    candidates = []
+    if enco_stud_list and enco_batch_list:
+        sj, bj = ",".join(enco_stud_list), ",".join(enco_batch_list)
+        candidates.append((sj, bj))
+    if stud_ids and batch_ids:
+        candidates.append((stud_ids, batch_ids))
+
+    raw_items: List[Dict[str, Any]] = []
+    ep_mat = EP.get("course_materials") or "/stu_getStudentCourseMaterialDetail.json"
+    for s_str, b_str in candidates:
+        try:
+            resp = session.post(
+                f"{BASE_URL}{ep_mat}",
+                data={
+                    "subjectwiseStudentIdsString": s_str,
+                    "subjectwiseBatchIdsString": b_str,
+                },
+                headers=AJAX_HEADERS,
+                timeout=12,
+            )
+            if resp.status_code == 200 and resp.text.strip():
+                items = [i for i in find_items(resp.json()) if isinstance(i, dict) and i.get("documentId")]
+                if items:
+                    raw_items = items
+                    break
+        except Exception:
+            continue
+
+    materials: List[Dict[str, Any]] = []
+    for raw in raw_items:
+        eb_id = str(raw.get("subjectwiseBatchId") or "").strip()
+        c_meta = course_by_enco_batch.get(eb_id, {})
+        att_info = att_name_by_batch.get(c_meta.get("subjectBatchId"), {})
+        subj_code = att_info.get("subjectCode") or c_meta.get("subjectCode") or "COURSE"
+        subj_name = att_info.get("subjectName") or c_meta.get("subjectName") or "General Course"
+        share_at = str(raw.get("shareAt") or "").strip()
+        dt_sh = _parse_date_text(share_at) if share_at else None
+        share_label = dt_sh.strftime("%d %b %Y") if dt_sh else share_at[:10]
+        share_ts = int(dt_sh.timestamp() * 1000) if dt_sh else 0
+        materials.append({
+            "documentId": str(raw.get("documentId") or "").strip(),
+            "subjectCode": subj_code,
+            "subjectName": subj_name,
+            "docName": str(raw.get("docName") or "Course Material").strip(),
+            "shareByName": str(raw.get("shareByName") or "").strip(),
+            "shareAt": share_label,
+            "shareTs": share_ts,
+        })
+
+    materials.sort(key=lambda x: x["shareTs"], reverse=True)
+    return materials
+
+
 def calculate_attendance_metrics(present: int, absent: int, total_planned: int, target_pct: float = 75.0) -> Dict[str, Any]:
     target = target_pct / 100.0
     conducted = present + absent
@@ -1168,11 +1247,13 @@ def sync_student_account(username: str, password: str, target_pct: float = 75.0)
     with ThreadPoolExecutor(max_workers=10) as ex:
         m_futs = [ex.submit(_fetch_marks, bid, course_meta_map.get(bid)) for bid in course_meta_map]
         a_fut = ex.submit(fetch_assignments_from_upstream, session, active_term, course_list_raw, att_list)
+        mat_fut = ex.submit(fetch_course_materials_from_upstream, session, active_term, course_list_raw, att_list)
         for fut in m_futs:
             bid, ov_l, comp_l = fut.result()
             ov_by_batch[bid] = ov_l
             comp_by_batch[bid] = comp_l
         assignments_list = a_fut.result()
+        materials_list = mat_fut.result()
 
     courses = []
     tot_p = tot_a = tot_plan = 0
@@ -1279,6 +1360,7 @@ def sync_student_account(username: str, password: str, target_pct: float = 75.0)
         },
         "courses": courses,
         "assignments": assignments_list,
+        "materials": materials_list,
         "syncSessionToken": _new_upstream_session(session),
         "syncedAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
     }
@@ -1703,6 +1785,10 @@ class FilesReq(BaseModel):
     subjectwiseStudentId: Optional[str] = None
 
 
+class MaterialFilesReq(BaseModel):
+    documentId: str
+
+
 class NoteUploadReq(BaseModel):
     title: str
     subject: str
@@ -2125,6 +2211,53 @@ def assignment_files(
             submissions = []
 
     return {"files": files, "submissions": submissions}
+
+
+@app.post("/api/material/files")
+def material_files(
+    req: MaterialFilesReq,
+    x_session: Optional[str] = Header(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
+    try:
+        session = _get_upstream_session(x_session)
+    except HTTPException:
+        session = _fresh_upstream_from_portal(authorization)
+        if not session:
+            raise HTTPException(status_code=401, detail="Sync session expired. Please click Sync.")
+
+    doc_id = req.documentId.strip()
+    if not re.fullmatch(r"[0-9A-Za-z]{8,64}", doc_id):
+        raise HTTPException(status_code=400, detail="Invalid document ID.")
+
+    ep_att = EP.get("material_attachments") or "/stu_getDocAttachment.json"
+    r = session.post(
+        f"{BASE_URL}{ep_att}",
+        data={"documentId": doc_id},
+        headers=AJAX_HEADERS,
+        timeout=15,
+    )
+    rows = r.json() if r.status_code == 200 and r.text.strip() else []
+    item = rows[0] if isinstance(rows, list) and rows else (rows if isinstance(rows, dict) else {})
+    files = []
+    for att in (item.get("attachmentList") or []):
+        if not isinstance(att, dict):
+            continue
+        fname = str(att.get("fileName") or att.get("name") or "file").strip()
+        files.append({
+            "documentId": doc_id,
+            "altId": "",
+            "fileName": fname,
+            "fileType": "TEXT",
+            "rawType": str(att.get("fileType") or ""),
+        })
+    return {
+        "documentId": doc_id,
+        "docName": str(item.get("docName") or ""),
+        "description": str(item.get("description") or ""),
+        "content": str(item.get("content") or ""),
+        "files": files,
+    }
 
 
 @app.get("/api/assignment/download")
