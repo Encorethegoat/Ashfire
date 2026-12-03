@@ -65,7 +65,7 @@ async def _security_headers_middleware(request: Request, call_next):
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com data:; "
         "script-src 'self' 'unsafe-inline'; "
-        "connect-src 'self'; "
+        "connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; "
         "frame-ancestors 'none'; "
         "base-uri 'self'; "
         "form-action 'self'",

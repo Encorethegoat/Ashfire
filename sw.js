@@ -1,4 +1,4 @@
-const CACHE_NAME = "ashfire-v20";
+const CACHE_NAME = "ashfire-v21";
 const PRECACHE = [
   "/styles.css",
   "/app_core.js",
@@ -25,7 +25,9 @@ self.addEventListener("activate", e => {
 });
 
 self.addEventListener("fetch", e => {
-  if (e.request.method !== "GET" || e.request.url.includes("/api/")) return;
+  if (e.request.method !== "GET") return;
+  const url = new URL(e.request.url);
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
   e.respondWith(
     fetch(e.request).catch(() => caches.match(e.request))
   );
