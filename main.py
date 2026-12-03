@@ -2756,6 +2756,7 @@ class AnnouncementReq(BaseModel):
     priority: str = "normal"
     section: Optional[str] = None
     eventDate: Optional[str] = None
+    eventTime: Optional[str] = None
     deadline: Optional[str] = None
 
 
@@ -3806,18 +3807,40 @@ def create_announcement(req: AnnouncementReq, user: Dict[str, Any] = Depends(req
     items = _read_json(ANNOUNCEMENTS_FILE, [])
     now_ist = datetime.now(IST)
     raw_ev = (req.eventDate or "").strip()
+    raw_ev_time = (req.eventTime or "").strip()
     ev_iso = ""
     ev_label = ""
+    ev_time_iso = ""
+    ev_time_label = ""
+    ev_ts = None
+
+    dt_ev_base = None
     if raw_ev:
         try:
-            dt_ev = datetime.strptime(raw_ev[:10], "%Y-%m-%d")
-            ev_iso = dt_ev.strftime("%Y-%m-%d")
-            ev_label = dt_ev.strftime("%d %b %Y")
+            dt_ev_base = datetime.strptime(raw_ev[:10], "%Y-%m-%d")
+            ev_iso = dt_ev_base.strftime("%Y-%m-%d")
+            ev_label = dt_ev_base.strftime("%d %b %Y")
         except Exception:
             ev_label = raw_ev
     else:
+        dt_ev_base = now_ist.replace(tzinfo=None)
         ev_iso = now_ist.strftime("%Y-%m-%d")
         ev_label = now_ist.strftime("%d %b %Y")
+
+    if raw_ev_time and dt_ev_base:
+        for tfmt in ("%H:%M", "%H:%M:%S"):
+            try:
+                t_parsed = datetime.strptime(raw_ev_time[:8], tfmt)
+                dt_full = dt_ev_base.replace(hour=t_parsed.hour, minute=t_parsed.minute, second=0, tzinfo=IST)
+                ev_time_iso = dt_full.strftime("%H:%M")
+                ev_time_label = dt_full.strftime("%I:%M %p")
+                ev_ts = int(dt_full.timestamp() * 1000)
+                break
+            except ValueError:
+                continue
+    elif dt_ev_base:
+        dt_full = dt_ev_base.replace(hour=12, minute=0, second=0, tzinfo=IST)
+        ev_ts = int(dt_full.timestamp() * 1000)
 
     raw_dl = (req.deadline or "").strip()
     dl_label = ""
@@ -3849,6 +3872,9 @@ def create_announcement(req: AnnouncementReq, user: Dict[str, Any] = Depends(req
         "priority": req.priority,
         "eventDate": ev_label,
         "eventDateIso": ev_iso,
+        "eventTime": ev_time_label,
+        "eventTimeIso": ev_time_iso,
+        "eventTs": ev_ts,
         "deadlineDate": dl_label,
         "deadlineTs": dl_ts,
         "deadlineIso": dl_iso,

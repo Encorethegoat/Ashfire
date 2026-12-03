@@ -105,8 +105,17 @@
       <!-- Column 4: Calendar + Marks Snapshot -->
       <div class="bento-col">
         <div class="bento-card">
-          <div id="calMonth" class="display" style="text-align:center;font-size:14px;margin-bottom:12px;background:var(--yellow);color:#070709;border:2px solid var(--border);border-radius:999px;padding:6px;"></div>
-          <div id="calGrid" class="mono" style="display:grid;grid-template-columns:repeat(7,1fr);gap:5px;text-align:center;font-size:12px;font-weight:700;"></div>
+          <div class="cal-header-bar">
+            <button type="button" class="cal-nav-btn" aria-label="Previous month" onclick="shiftCalMonth(-1)">&lsaquo;</button>
+            <button type="button" id="calMonth" class="cal-month-btn" title="Jump to current month" onclick="resetCalMonth()">MONTH</button>
+            <button type="button" class="cal-nav-btn" aria-label="Next month" onclick="shiftCalMonth(1)">&rsaquo;</button>
+          </div>
+          <div id="calGrid" class="mono" style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;text-align:center;font-size:12px;font-weight:700;align-items:center;"></div>
+          <div class="mono cal-legend">
+            <span class="cal-legend-item"><span class="cal-dot-today"></span>Today</span>
+            <span class="cal-legend-item"><span class="cal-ring-notice"></span>Event</span>
+            <span class="cal-legend-item"><span class="cal-ring-deadline"></span>Deadline</span>
+          </div>
           <div id="calDetail" class="cal-detail-box" style="display:none;"></div>
         </div>
 
@@ -121,6 +130,15 @@
   </div>
 
 <script>
+  const _todayNow = new Date();
+  let _calYear = _todayNow.getFullYear();
+  let _calMonth = _todayNow.getMonth();
+  let _calEventsByDay = {};
+  let _calSelectedKey = null;
+  let _dashAnns = [];
+  let _dashCrAsgns = [];
+  let _dashErpAsgns = [];
+
   const state = Portal.requireAuth();
   if (state && state.syncData) {
     Portal.mountMobileDock("dashboard");
@@ -162,6 +180,9 @@
       rl.textContent = "Administration";
     }
 
+    _dashAnns = state.announcements || [];
+    _dashCrAsgns = state.crAssignments || [];
+    _dashErpAsgns = syncData.assignments || [];
     renderCalendar();
     loadLiveFeed(syncData.assignments || []);
   }
@@ -197,7 +218,7 @@
               </div>
               <div style="font-size:12px;color:var(--muted);margin-top:4px;word-break:break-word;font-weight:600;">${Portal.escapeHtml(a.message)}</div>
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;">
-                ${a.eventDate ? `<span class="tag yellow" style="font-size:10px;padding:2px 7px;">${Portal.escapeHtml(a.eventDate)}</span>` : ""}
+                ${a.eventDate ? `<span class="tag yellow" style="font-size:10px;padding:2px 7px;">${Portal.escapeHtml(a.eventDate)}${a.eventTime ? " · " + Portal.escapeHtml(a.eventTime) : ""}</span>` : ""}
                 ${hasDl ? `<span class="tag ${dlOverdue ? 'overdue' : 'urgent'}" style="font-size:10px;padding:2px 7px;">DUE: ${Portal.escapeHtml(a.deadlineDate)}</span>` : ""}
                 ${(hasDl && !dlOverdue) ? `<a href="${Portal.escapeHtml(Portal.buildCalendarUrl(calObj))}" target="_blank" rel="noopener" class="tag cyan" style="font-size:10px;padding:2px 7px;">+ Cal</a>` : ""}
                 <span class="mono" style="font-size:10px;color:var(--muted);">Posted ${Portal.escapeHtml(a.createdAt || "")}</span>
@@ -242,82 +263,200 @@
               </div>
             </div>`).join("")
         : `<div class="mono" style="font-size:12px;font-weight:800;">No upcoming deadlines.</div>`;
-      window._dashAnns = anns;
-      window._dashDeadlines = [...annDeadlines, ...crAsgns, ...pendingSynced];
-      renderCalendar(window._dashAnns, window._dashDeadlines);
+      _dashAnns = anns;
+      _dashCrAsgns = feed.crAssignments || [];
+      _dashErpAsgns = syncedAssignments || [];
+      renderCalendar();
     } catch {}
   }
 
-  let _calEventsByDay = {};
-  let _calSelectedDay = null;
+  function _parseCalendarDate(dateLike) {
+    if (!dateLike) return null;
+    if (typeof dateLike === "number" && isFinite(dateLike)) {
+      const d = new Date(dateLike);
+      return isNaN(d.getTime()) ? null : d;
+    }
+    const s = String(dateLike).trim();
+    if (!s || /not due|no due/i.test(s)) return null;
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) {
+      const parts = s.split("-").map(Number);
+      return new Date(parts[0], parts[1] - 1, parts[2], 12, 0, 0);
+    }
+    const d = new Date(s);
+    return isNaN(d.getTime()) ? null : d;
+  }
 
-  function _collectDayEvent(dateLike, label, kind) {
-    if (!dateLike) return;
-    const d = (typeof dateLike === "number") ? new Date(dateLike) : new Date(String(dateLike));
-    if (isNaN(d.getTime())) return;
-    const now = new Date();
-    if (d.getFullYear() !== now.getFullYear() || d.getMonth() !== now.getMonth()) return;
+  function _addCalEvent(dateLike, evObj) {
+    const d = _parseCalendarDate(dateLike);
+    if (!d) return;
+    if (d.getFullYear() !== _calYear || d.getMonth() !== _calMonth) return;
     const day = d.getDate();
     if (!_calEventsByDay[day]) _calEventsByDay[day] = [];
-    if (!_calEventsByDay[day].some(x => x.label === label && x.kind === kind)) {
-      _calEventsByDay[day].push({ label, kind });
+    const dupKey = `${evObj.kind}|${evObj.title}|${evObj.timeText || ""}`;
+    if (!_calEventsByDay[day].some(x => `${x.kind}|${x.title}|${x.timeText || ""}` === dupKey)) {
+      _calEventsByDay[day].push(evObj);
     }
   }
 
-  function renderCalendar(anns = [], deadlines = []) {
+  function shiftCalMonth(delta) {
+    _calMonth += delta;
+    if (_calMonth < 0) { _calMonth = 11; _calYear -= 1; }
+    else if (_calMonth > 11) { _calMonth = 0; _calYear += 1; }
+    _calSelectedKey = null;
+    const box = document.getElementById("calDetail");
+    if (box) box.style.display = "none";
+    renderCalendar();
+  }
+
+  function resetCalMonth() {
+    const n = new Date();
+    _calYear = n.getFullYear();
+    _calMonth = n.getMonth();
+    _calSelectedKey = null;
+    const box = document.getElementById("calDetail");
+    if (box) box.style.display = "none";
+    renderCalendar();
+  }
+
+  function renderCalendar() {
     const now = new Date();
     const months = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
-    document.getElementById("calMonth").textContent = `${months[now.getMonth()]} ${now.getFullYear()}`;
+    const monthEl = document.getElementById("calMonth");
+    if (monthEl) monthEl.textContent = `${months[_calMonth]} ${_calYear}`;
 
     _calEventsByDay = {};
-    anns.forEach(a => {
-      if (a.eventDateIso) _collectDayEvent(a.eventDateIso + "T12:00:00", a.title, "Notice");
-      if (a.deadlineTs) _collectDayEvent(Number(a.deadlineTs), a.title, "Due");
-    });
-    deadlines.forEach(d => {
-      if (d.dueTs) _collectDayEvent(Number(d.dueTs), `${d.subject}: ${d.title}`, "Due");
+
+    // 1. CR & Admin Announcements (Event Date/Time AND optional Deadline)
+    (_dashAnns || []).forEach(a => {
+      const roleLbl = a.role || "NOTICE";
+      if (a.eventDateIso || a.eventTs) {
+        _addCalEvent(a.eventTs || a.eventDateIso, {
+          kind: "event",
+          badge: roleLbl,
+          title: a.title || "Announcement",
+          timeText: a.eventTime ? `${a.eventDate || ""} · ${a.eventTime}` : (a.eventDate || ""),
+          notes: a.message || "",
+          calObj: {
+            title: a.title,
+            subject: a.section === "ALL" ? "All Classes" : ("Sec " + (a.section || "")),
+            dueDate: a.eventDate || "",
+            dueTs: a.eventTs || null,
+            notes: a.message || ""
+          }
+        });
+      }
+      if (a.deadlineTs || a.deadlineIso || a.deadlineDate) {
+        _addCalEvent(a.deadlineTs || a.deadlineIso || a.deadlineDate, {
+          kind: "deadline",
+          badge: "DEADLINE",
+          title: a.title || "Deadline",
+          timeText: a.deadlineDate || "",
+          notes: a.message || "",
+          calObj: {
+            title: a.title,
+            subject: roleLbl + " Notice",
+            dueDate: a.deadlineDate || "",
+            dueTs: a.deadlineTs || null,
+            notes: a.message || ""
+          }
+        });
+      }
     });
 
-    const first = new Date(now.getFullYear(), now.getMonth(), 1).getDay();
-    const days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-    let html = ["S","M","T","W","T","F","S"].map(d => `<span style="color:var(--muted);padding:2px;">${d}</span>`).join("");
+    // 2. CR & Admin Posted Deadlines / Assignments
+    (_dashCrAsgns || []).forEach(x => {
+      if (x.dueTs || x.dueIso || x.dueDate) {
+        _addCalEvent(x.dueTs || x.dueIso || x.dueDate, {
+          kind: "deadline",
+          badge: "DEADLINE",
+          title: x.title || "Assignment",
+          subtitle: x.subject || "",
+          timeText: x.dueDate || "",
+          notes: x.notes || "",
+          link: x.downloadUrl || "",
+          calObj: x
+        });
+      }
+    });
+
+    // 3. ERP Synced Assignments with a Due Date
+    (_dashErpAsgns || []).forEach(a => {
+      if (a.dueTs || a.dueDate) {
+        _addCalEvent(a.dueTs || a.dueDate, {
+          kind: "deadline",
+          badge: "ERP DUE",
+          title: a.title || "Assignment",
+          subtitle: a.subjectCode || "",
+          timeText: a.dueDate || "",
+          notes: a.description || "",
+          calObj: a
+        });
+      }
+    });
+
+    const first = new Date(_calYear, _calMonth, 1).getDay();
+    const days = new Date(_calYear, _calMonth + 1, 0).getDate();
+    let html = ["S","M","T","W","T","F","S"].map(d => `<span style="color:var(--muted);padding:3px 0;font-size:11px;">${d}</span>`).join("");
     for (let i = 0; i < first; i++) html += `<span></span>`;
     for (let d = 1; d <= days; d++) {
-      const isToday = d === now.getDate();
+      const isToday = (_calYear === now.getFullYear() && _calMonth === now.getMonth() && d === now.getDate());
       const evs = _calEventsByDay[d] || [];
-      const cls = ["cal-day", isToday ? "is-today" : "", evs.length ? "has-event" : "", _calSelectedDay === d ? "cal-selected" : ""].filter(Boolean).join(" ");
+      const hasDeadline = evs.some(e => e.kind === "deadline");
+      const hasNotice = evs.length > 0 && !hasDeadline;
+      const dayKey = `${_calYear}-${_calMonth}-${d}`;
+      const cls = [
+        "cal-day",
+        isToday ? "is-today" : "",
+        evs.length ? "has-event" : "",
+        hasDeadline ? "has-deadline" : (hasNotice ? "has-notice" : ""),
+        _calSelectedKey === dayKey ? "cal-selected" : ""
+      ].filter(Boolean).join(" ");
+
       if (evs.length) {
-        html += `<button type="button" class="${cls}" title="${Portal.escapeHtml(evs.map(e => e.label).join(' · '))}" onclick="selectCalDay(${d})">${d}</button>`;
+        const tip = evs.map(e => e.timeText ? `${e.title} (${e.timeText})` : e.title).join(" · ");
+        html += `<button type="button" class="${cls}" title="${Portal.escapeHtml(tip)}" onclick="selectCalDay(${d})">${d}</button>`;
       } else {
         html += `<span class="${cls}">${d}</span>`;
       }
     }
-    document.getElementById("calGrid").innerHTML = html;
+    const gridEl = document.getElementById("calGrid");
+    if (gridEl) gridEl.innerHTML = html;
   }
 
   function selectCalDay(day) {
     const box = document.getElementById("calDetail");
     if (!box) return;
-    if (_calSelectedDay === day) {
-      _calSelectedDay = null;
+    const dayKey = `${_calYear}-${_calMonth}-${day}`;
+    if (_calSelectedKey === dayKey) {
+      _calSelectedKey = null;
       box.style.display = "none";
-      renderCalendar(window._dashAnns || [], window._dashDeadlines || []);
+      renderCalendar();
       return;
     }
-    _calSelectedDay = day;
+    _calSelectedKey = dayKey;
     const evs = _calEventsByDay[day] || [];
     if (!evs.length) {
       box.style.display = "none";
       return;
     }
+    const months = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
     box.style.display = "flex";
-    box.innerHTML = `<div class="mono" style="font-size:10px;font-weight:800;color:var(--muted);">DAY ${day} SCHEDULE</div>` +
+    box.innerHTML = `<div class="mono" style="font-size:10px;font-weight:800;color:var(--muted);">${day} ${months[_calMonth]} ${_calYear} · ${evs.length} ITEM${evs.length === 1 ? "" : "S"}</div>` +
       evs.map(e => `
-        <div style="display:flex;align-items:center;gap:6px;">
-          <span class="tag ${e.kind === 'Due' ? 'urgent' : 'yellow'}" style="font-size:9px;padding:2px 6px;">${Portal.escapeHtml(e.kind)}</span>
-          <span style="font-weight:700;word-break:break-word;">${Portal.escapeHtml(e.label)}</span>
+        <div style="padding:7px 9px;border-radius:10px;border:2px solid var(--border);background:var(--card);">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+            <span class="tag ${e.kind === 'deadline' ? 'urgent' : 'cyan'}" style="font-size:9px;padding:2px 6px;">${Portal.escapeHtml(e.badge)}</span>
+            ${e.timeText ? `<span class="mono" style="font-size:10px;font-weight:800;color:var(--muted);">${Portal.escapeHtml(e.timeText)}</span>` : ""}
+          </div>
+          <div style="font-weight:800;font-size:12px;margin-top:4px;word-break:break-word;">${Portal.escapeHtml(e.title)}</div>
+          ${e.subtitle ? `<div class="mono" style="font-size:10px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(e.subtitle)}</div>` : ""}
+          ${e.notes ? `<div style="font-size:11px;color:var(--muted);margin-top:3px;word-break:break-word;">${Portal.escapeHtml(e.notes.slice(0, 120))}</div>` : ""}
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px;">
+            <a href="${Portal.escapeHtml(Portal.buildCalendarUrl(e.calObj || e))}" target="_blank" rel="noopener" class="tag yellow" style="font-size:9.5px;padding:2px 7px;">+ Cal</a>
+            ${e.link ? `<a href="${Portal.escapeHtml(e.link)}" target="_blank" rel="noopener" class="tag mint" style="font-size:9.5px;padding:2px 7px;">Open</a>` : ""}
+          </div>
         </div>`).join("");
-    renderCalendar(window._dashAnns || [], window._dashDeadlines || []);
+    renderCalendar();
   }
 </script>
 </body>

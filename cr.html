@@ -34,10 +34,19 @@
         <form onsubmit="postAnn(event)" style="display:flex;flex-direction:column;gap:10px;">
           <input id="annTitle" placeholder="Announcement Title" required>
           <textarea id="annMsg" rows="3" placeholder="Message for your section" required></textarea>
-          <label class="mono" style="font-size:11px;color:var(--muted);font-weight:700;">ANNOUNCEMENT / EVENT DATE</label>
-          <input id="annDate" type="date" required>
-          <label class="mono" style="font-size:11px;color:var(--muted);font-weight:700;">DEADLINE (OPTIONAL)</label>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+            <div>
+              <label class="mono" style="font-size:10.5px;color:var(--muted);font-weight:700;display:block;margin-bottom:4px;">EVENT DATE</label>
+              <input id="annDate" type="date" required>
+            </div>
+            <div>
+              <label class="mono" style="font-size:10.5px;color:var(--muted);font-weight:700;display:block;margin-bottom:4px;">EVENT TIME (OPT)</label>
+              <input id="annTime" type="time">
+            </div>
+          </div>
+          <label class="mono" style="font-size:10.5px;color:var(--muted);font-weight:700;">DEADLINE DATE &amp; TIME (OPTIONAL)</label>
           <input id="annDeadline" type="datetime-local">
+          <div class="mono" style="font-size:10px;color:var(--muted);font-weight:700;">Circled automatically on students&apos; dashboard calendar.</div>
           <select id="annPrio">
             <option value="normal">Normal Priority</option>
             <option value="urgent">Urgent Priority</option>
@@ -114,6 +123,7 @@
             <div class="item-main">
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <strong style="font-size:13px;">${Portal.escapeHtml(a.title)}</strong>
+                ${a.eventTime ? `<span class="tag cyan" style="font-size:10px;padding:2px 7px;">${Portal.escapeHtml(a.eventDate || "")} · ${Portal.escapeHtml(a.eventTime)}</span>` : ""}
                 ${a.deadlineDate ? `<span class="tag urgent" style="font-size:10px;padding:2px 7px;">DUE: ${Portal.escapeHtml(a.deadlineDate)}</span>` : ""}
               </div>
               <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(a.message)}</div>
@@ -144,6 +154,7 @@
           title: document.getElementById("annTitle").value,
           message: document.getElementById("annMsg").value,
           eventDate: document.getElementById("annDate").value,
+          eventTime: document.getElementById("annTime").value || null,
           deadline: document.getElementById("annDeadline").value || null,
           priority: document.getElementById("annPrio").value
         }

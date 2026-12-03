@@ -1306,14 +1306,62 @@ input:focus, textarea:focus, select:focus {
   }
 }
 
-/* Interactive Calendar Day Cells */
+/* Interactive Calendar Header, Circled Event/Deadline Days & Legend */
+.cal-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 12px;
+  background: var(--yellow);
+  color: #070709;
+  border: 2px solid var(--border);
+  border-radius: 999px;
+  padding: 4px 6px;
+}
+.cal-nav-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  border: 2px solid #070709;
+  background: #fff8ec;
+  color: #070709;
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 13px;
+  font-weight: 800;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.cal-nav-btn:hover {
+  background: #070709;
+  color: #FFE14D;
+}
+.cal-month-btn {
+  flex: 1;
+  background: transparent;
+  border: none;
+  color: #070709;
+  font-family: 'Archivo Black', 'Space Grotesk', sans-serif;
+  font-size: 13.5px;
+  letter-spacing: -0.02em;
+  text-transform: uppercase;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
 .cal-day {
   position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 28px;
-  border-radius: 8px;
+  width: 32px;
+  height: 32px;
+  margin: 0 auto;
+  border-radius: 999px;
   border: 2px solid transparent;
   background: transparent;
   color: var(--text);
@@ -1321,36 +1369,86 @@ input:focus, textarea:focus, select:focus {
   font-size: 12px;
   font-weight: 700;
   cursor: default;
-  padding: 2px;
+  padding: 0;
+  transition: transform 0.1s ease;
 }
 .cal-day.has-event {
   cursor: pointer;
-  border-color: var(--border);
-  background: var(--bg);
+  font-weight: 800;
 }
-.cal-day.has-event::after {
-  content: "";
-  position: absolute;
-  bottom: 2px;
-  width: 5px;
-  height: 5px;
-  border-radius: 999px;
-  background: var(--orange);
+.cal-day.has-event:hover {
+  transform: scale(1.08);
+}
+.cal-day.has-notice {
+  border: 2.5px solid var(--cyan);
+  background: rgba(77, 163, 255, 0.22);
+  color: var(--text);
+}
+.cal-day.has-deadline {
+  border: 2.5px solid var(--orange);
+  background: rgba(255, 107, 43, 0.24);
+  color: var(--text);
 }
 .cal-day.is-today {
   background: var(--pink);
   color: #070709;
-  border-color: var(--border);
+  border: 2px solid var(--border);
   font-weight: 800;
 }
-.cal-day.is-today.has-event::after {
-  background: #070709;
+.cal-day.is-today.has-notice {
+  box-shadow: 0 0 0 2px var(--card), 0 0 0 4.5px var(--cyan);
+}
+.cal-day.is-today.has-deadline {
+  box-shadow: 0 0 0 2px var(--card), 0 0 0 4.5px var(--orange);
 }
 .cal-day.cal-selected {
   background: var(--yellow) !important;
   color: #070709 !important;
-  border-color: var(--border) !important;
-  box-shadow: 2px 2px 0 var(--shadow-color);
+  border: 2.5px solid var(--border) !important;
+  box-shadow: 2px 2px 0 var(--shadow-color) !important;
+}
+
+.cal-legend {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 2px dashed rgba(128, 128, 128, 0.28);
+  font-size: 10px;
+  font-weight: 800;
+  color: var(--muted);
+}
+.cal-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.cal-dot-today {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: var(--pink);
+  border: 1.5px solid var(--border);
+  display: inline-block;
+}
+.cal-ring-notice {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 2.5px solid var(--cyan);
+  background: rgba(77, 163, 255, 0.22);
+  display: inline-block;
+}
+.cal-ring-deadline {
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  border: 2.5px solid var(--orange);
+  background: rgba(255, 107, 43, 0.24);
+  display: inline-block;
 }
 
 .cal-detail-box {

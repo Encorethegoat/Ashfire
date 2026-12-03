@@ -80,7 +80,7 @@
     <div class="panel-grid" style="margin-bottom:18px;">
       <div class="bento-card card-mint">
         <h3 style="font-size:17px;margin-bottom:4px;">BROADCAST ANNOUNCEMENT</h3>
-        <div class="mono" style="font-size:11.5px;font-weight:700;margin-bottom:12px;">Post to a specific class or all classes — optionally attach a deadline.</div>
+        <div class="mono" style="font-size:11.5px;font-weight:700;margin-bottom:12px;">Post to a specific class or all classes — any Event Date/Time or Deadline is circled on students&apos; calendar.</div>
         <form onsubmit="postAdminAnn(event)" style="display:flex;flex-direction:column;gap:10px;margin-bottom:12px;">
           <select id="admAnnSec" required></select>
           <input id="admAnnTitle" placeholder="Announcement Title" required>
@@ -90,9 +90,13 @@
               <input id="admAnnDate" type="date" required>
             </div>
             <div>
-              <label class="mono" style="font-size:10px;font-weight:800;display:block;margin-bottom:4px;">DEADLINE (OPTIONAL)</label>
-              <input id="admAnnDeadline" type="datetime-local">
+              <label class="mono" style="font-size:10px;font-weight:800;display:block;margin-bottom:4px;">EVENT TIME (OPTIONAL)</label>
+              <input id="admAnnTime" type="time">
             </div>
+          </div>
+          <div>
+            <label class="mono" style="font-size:10px;font-weight:800;display:block;margin-bottom:4px;">DEADLINE DATE &amp; TIME (OPTIONAL)</label>
+            <input id="admAnnDeadline" type="datetime-local">
           </div>
           <select id="admAnnPrio">
             <option value="normal">Normal Priority</option>
@@ -440,6 +444,7 @@
               <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                 <span class="tag ${a.section === 'ALL' ? 'urgent' : 'yellow'}" style="font-size:10px;padding:2px 7px;">${a.section === 'ALL' ? 'ALL CLASSES' : 'SEC ' + Portal.escapeHtml(a.section || 'I')}</span>
                 <strong style="font-size:13px;">${Portal.escapeHtml(a.title)}</strong>
+                ${a.eventTime ? `<span class="tag cyan" style="font-size:10px;padding:2px 7px;">${Portal.escapeHtml(a.eventDate || "")} · ${Portal.escapeHtml(a.eventTime)}</span>` : ""}
                 ${a.deadlineDate ? `<span class="tag urgent" style="font-size:10px;padding:2px 7px;">DUE: ${Portal.escapeHtml(a.deadlineDate)}</span>` : ""}
               </div>
               <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">${Portal.escapeHtml(a.message)}</div>
@@ -478,6 +483,7 @@
           title: document.getElementById("admAnnTitle").value,
           message: document.getElementById("admAnnMsg").value,
           eventDate: document.getElementById("admAnnDate").value,
+          eventTime: document.getElementById("admAnnTime").value || null,
           deadline: document.getElementById("admAnnDeadline").value || null,
           priority: document.getElementById("admAnnPrio").value
         }
