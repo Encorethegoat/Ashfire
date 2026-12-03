@@ -192,6 +192,7 @@
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
             <button type="button" class="btn btn-mint btn-sm" onclick="copyWidgetUrl()">Copy Widget URL</button>
             <button type="button" class="btn btn-ghost btn-sm" onclick="loadWidgetPreview()">Refresh Widget</button>
+            <button type="button" class="btn btn-orange btn-sm" onclick="rotateWidgetUrl(this)">Rotate Link</button>
           </div>
           <div class="mono" style="font-size:11.5px;color:var(--muted);line-height:1.55;">
             Paste this URL into <code>android_widget/AshFireWidgetProvider.kt</code> (or KWGT) to display this live 4x4 widget on your Android home screen.
@@ -387,6 +388,25 @@
       }
     } catch (ex) {
       alert(ex.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
+    }
+  }
+
+  async function rotateWidgetUrl(btn) {
+    if (!confirm("Generate a new widget URL? Any old widget link will stop working immediately.")) return;
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Rotating...";
+    try {
+      const res = await Portal.api("/api/widget/rotate", { method: "POST" });
+      if (res && res.endpointPath) {
+        document.getElementById("widgetUrlBox").value = window.location.origin + res.endpointPath;
+      }
+      await loadWidgetPreview();
+    } catch (ex) {
+      alert(ex.message || "Could not rotate widget link.");
     } finally {
       btn.disabled = false;
       btn.textContent = prev;

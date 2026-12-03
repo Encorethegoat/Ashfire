@@ -2,6 +2,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import ipaddress
 import json
 import math
 import os
@@ -22,20 +23,56 @@ from requests.adapters import HTTPAdapter
 import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, Response, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 app = FastAPI(title="AshFire Student Portal")
 
-_EXTRA_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
+def _build_allowed_origins() -> List[str]:
+    origins = ["https://ashfire.onrender.com"]
+    for env_key in ("APP_ORIGIN", "RENDER_EXTERNAL_URL"):
+        val = (os.getenv(env_key) or "").strip().rstrip("/")
+        if val and val not in origins:
+            origins.append(val)
+    for extra in os.getenv("ALLOWED_ORIGINS", "").split(","):
+        val = extra.strip().rstrip("/")
+        if val and val not in origins:
+            origins.append(val)
+    return origins
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_EXTRA_ORIGINS,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|.*\.onrender\.com|.*\.ngrok-free\.dev)(:\d+)?$",
+    allow_origins=_build_allowed_origins(),
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$",
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Session"],
 )
+
+
+@app.middleware("http")
+async def _security_headers_middleware(request: Request, call_next):
+    resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    resp.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    resp.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; "
+        "img-src 'self' data: blob:; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+        "font-src 'self' https://fonts.gstatic.com data:; "
+        "script-src 'self' 'unsafe-inline'; "
+        "connect-src 'self'; "
+        "frame-ancestors 'none'; "
+        "base-uri 'self'; "
+        "form-action 'self'",
+    )
+    if os.getenv("RENDER") or request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https":
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return resp
 
 # =====================================================================
 # 1. CONFIGURATION, STORAGE & ROLE CONSTANTS
@@ -77,6 +114,10 @@ AVATARS_DIR = ROOT_DIR / "avatars_cache"
 AVATARS_DIR.mkdir(parents=True, exist_ok=True)
 SYNC_CACHE_DIR = ROOT_DIR / "sync_cache_items"
 SYNC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+PORTAL_SESSIONS_INDEX_FILE = ROOT_DIR / "portal_sessions_index.json"
+SESSIONS_DIR = ROOT_DIR / "sessions_cache"
+SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+SESSION_COOKIE_NAME = "af_session"
 DEFAULT_SUBJECTS: List[Dict[str, str]] = CFG.get("default_subjects", [
     {"code": "CSE1001", "name": "Applied Computational Mathematics"},
     {"code": "CSE1002", "name": "Basic Electrical and Electronics Engineering"},
@@ -112,6 +153,9 @@ AJAX_HEADERS = {
 
 _DATA_LOCK = threading.RLock()
 _LOGIN_ATTEMPTS: Dict[str, List[float]] = {}
+_LOGIN_USER_ATTEMPTS: Dict[str, List[float]] = {}
+_UPLOAD_ATTEMPTS: Dict[str, List[float]] = {}
+_SYNC_LAST_TS: Dict[str, float] = {}
 _LOGIN_RATE_LOCK = threading.Lock()
 _PORTAL_SESSIONS: Dict[str, Dict[str, Any]] = {}
 _PORTAL_SESSIONS_LOADED = False
@@ -157,6 +201,7 @@ _SB_SYNC_FILES = {
     "sync_cache.json",
     "avatars.json",
     "whitelist_overrides.json",
+    "portal_sessions_index.json",
 }
 
 
@@ -222,6 +267,22 @@ def _sb_kv_set(key: str, value: Any) -> bool:
     except Exception as ex:
         print(f"[Supabase] KV SET '{key}' error: {ex}", flush=True)
     return False
+
+def _sb_kv_delete(key: str) -> bool:
+    if not _sb_enabled():
+        return False
+    try:
+        r = requests.delete(
+            f"{SUPABASE_URL}/rest/v1/ashfire_kv",
+            params={"key": f"eq.{key}"},
+            headers=_sb_headers(),
+            timeout=10,
+        )
+        return r.status_code in (200, 204)
+    except Exception as ex:
+        print(f"[Supabase] KV DELETE '{key}' error: {ex}", flush=True)
+        return False
+
 
 
 def _sb_storage_upload(stored_name: str, file_bytes: bytes, mime_type: str = "application/octet-stream"):
@@ -368,7 +429,7 @@ def _write_json(path: Path, data: Any):
             pass
     if _sb_enabled() and key in _SB_SYNC_FILES:
         # Write synchronously for critical small files so data is guaranteed persisted before response returns
-        if key in ("cr_announcements.json", "cr_assignments.json", "section_crs.json", "user_profiles.json", "helper_credits.json", "shared_notes.json", "portal_sessions.json", "portal_auth.json", "whitelist_overrides.json"):
+        if key in ("cr_announcements.json", "cr_assignments.json", "section_crs.json", "user_profiles.json", "helper_credits.json", "shared_notes.json", "portal_sessions.json", "portal_sessions_index.json", "portal_auth.json", "whitelist_overrides.json"):
             _sb_kv_set(key, data)
         else:
             threading.Thread(target=_sb_kv_set, args=(key, data), daemon=True).start()
@@ -475,19 +536,151 @@ def _unseal_secret(sealed: str) -> str:
     return ""
 
 
-def _check_login_rate_limit(client_ip: str, limit: int = 12, window_sec: int = 300):
+def _extract_client_ip(request: Request) -> str:
+    """Extract the rightmost non-private IP from X-Forwarded-For to prevent client IP header spoofing."""
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        hops = [h.strip() for h in xff.split(",") if h.strip()]
+        # Walk right-to-left: rightmost hops are appended by trusted proxies (Cloudflare / Render)
+        for hop in reversed(hops):
+            try:
+                ip_obj = ipaddress.ip_address(hop)
+                if not (ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved):
+                    return hop
+            except ValueError:
+                continue
+        if hops:
+            return hops[-1]
+    return (request.client.host if request.client else "") or "unknown"
+
+
+def _check_login_rate_limit(client_ip: str, username: str = "", ip_limit: int = 25, user_limit: int = 8, window_sec: int = 300):
     now = time.time()
     ip = (client_ip or "unknown").strip()
+    uname = (username or "").strip().lower()
     with _LOGIN_RATE_LOCK:
-        stamps = [t for t in _LOGIN_ATTEMPTS.get(ip, []) if now - t < window_sec]
-        if len(stamps) >= limit:
-            _LOGIN_ATTEMPTS[ip] = stamps
+        # 1. Per-IP throttle (generous enough for shared campus/hostel Wi-Fi NAT)
+        ip_stamps = [t for t in _LOGIN_ATTEMPTS.get(ip, []) if now - t < window_sec]
+        if len(ip_stamps) >= ip_limit:
+            _LOGIN_ATTEMPTS[ip] = ip_stamps
             raise HTTPException(
                 status_code=429,
-                detail="Too many login attempts. Please wait a few minutes and try again.",
+                detail="Too many login attempts from this network. Please wait 5 minutes and try again.",
+            )
+        # 2. Per-account throttle (defeats spoofed headers & credential stuffing)
+        if uname:
+            u_stamps = [t for t in _LOGIN_USER_ATTEMPTS.get(uname, []) if now - t < window_sec]
+            if len(u_stamps) >= user_limit:
+                _LOGIN_USER_ATTEMPTS[uname] = u_stamps
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many login attempts for this account. Please wait 5 minutes and try again.",
+                )
+            u_stamps.append(now)
+            _LOGIN_USER_ATTEMPTS[uname] = u_stamps
+        ip_stamps.append(now)
+        _LOGIN_ATTEMPTS[ip] = ip_stamps
+
+
+def _check_upload_rate_limit(prn: str, is_admin: bool = False):
+    now = time.time()
+    key = str(prn or "").strip() or "unknown"
+    limit = 60 if is_admin else 12
+    window_sec = 3600
+    with _LOGIN_RATE_LOCK:
+        stamps = [t for t in _UPLOAD_ATTEMPTS.get(key, []) if now - t < window_sec]
+        if len(stamps) >= limit:
+            _UPLOAD_ATTEMPTS[key] = stamps
+            raise HTTPException(
+                status_code=429,
+                detail="Upload limit reached (max 12 files per hour). Please try again later.",
             )
         stamps.append(now)
-        _LOGIN_ATTEMPTS[ip] = stamps
+        _UPLOAD_ATTEMPTS[key] = stamps
+
+
+def _check_sync_rate_limit(prn: str, cooldown_sec: int = 20):
+    now = time.time()
+    key = str(prn or "").strip() or "unknown"
+    with _LOGIN_RATE_LOCK:
+        last_ts = float(_SYNC_LAST_TS.get(key, 0) or 0)
+        rem = int(cooldown_sec - (now - last_ts))
+        if rem > 0:
+            raise HTTPException(
+                status_code=429,
+                detail=f"Please wait {rem}s before syncing with ERP again.",
+            )
+        _SYNC_LAST_TS[key] = now
+
+
+_ALLOWED_PUSH_EXACT_HOSTS = {
+    "fcm.googleapis.com",
+    "android.googleapis.com",
+    "updates.push.services.mozilla.com",
+    "web.push.apple.com",
+    "push.services.mozilla.com",
+}
+_ALLOWED_PUSH_SUFFIXES = (
+    ".notify.windows.com",
+    ".push.apple.com",
+    ".push.services.mozilla.com",
+    ".push.samsungosp.com",
+)
+
+
+def _validate_push_endpoint(endpoint: str) -> str:
+    ep = (endpoint or "").strip()
+    if not ep or len(ep) > 2048:
+        raise HTTPException(status_code=400, detail="Invalid push subscription endpoint.")
+    parsed = urlparse(ep)
+    if parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise HTTPException(status_code=400, detail="Push endpoint must be a valid HTTPS URL.")
+    host = parsed.hostname.lower().rstrip(".")
+    # Reject raw IP addresses (IPv4/IPv6) and localhost/internal hosts
+    try:
+        ipaddress.ip_address(host)
+        raise HTTPException(status_code=400, detail="Push endpoint IP addresses are not allowed.")
+    except ValueError:
+        pass
+    if host not in _ALLOWED_PUSH_EXACT_HOSTS and not any(host.endswith(suf) for suf in _ALLOWED_PUSH_SUFFIXES):
+        raise HTTPException(status_code=400, detail="Unsupported push notification service host.")
+    return ep
+
+
+_ALLOWED_NOTE_EXTS = {
+    ".pdf", ".png", ".jpg", ".jpeg", ".webp",
+    ".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx", ".csv",
+    ".txt", ".md", ".zip",
+    ".py", ".c", ".cpp", ".h", ".java", ".js", ".css", ".sql",
+}
+_BLOCKED_NOTE_EXTS = {
+    ".html", ".htm", ".svg", ".xhtml", ".xml",
+    ".exe", ".msi", ".apk", ".bat", ".cmd", ".sh", ".ps1", ".vbs", ".dll", ".scr", ".com", ".jar", ".php", ".jsp",
+}
+
+
+def _validate_note_upload(file_name: str, file_bytes: bytes) -> str:
+    safe_name = re.sub(r'[\x00-\x1f\\/:*?"<>|]', "_", (file_name or "").strip() or "note.pdf")
+    ext = Path(safe_name).suffix.lower()
+    if ext in _BLOCKED_NOTE_EXTS or ext not in _ALLOWED_NOTE_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail=f"File type '{ext or 'unknown'}' is not allowed. Upload PDF, Office docs, images, ZIP, or source code files.",
+        )
+    # Magic-byte verification for common binary formats to block spoofed uploads
+    if ext == ".pdf" and not file_bytes.lstrip().startswith(b"%PDF-"):
+        raise HTTPException(status_code=400, detail="Invalid PDF file header.")
+    if ext == ".png" and not file_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        raise HTTPException(status_code=400, detail="Invalid PNG image header.")
+    if ext in (".jpg", ".jpeg") and not file_bytes.startswith(b"\xff\xd8\xff"):
+        raise HTTPException(status_code=400, detail="Invalid JPEG image header.")
+    if ext == ".webp" and not (len(file_bytes) >= 12 and file_bytes[:4] == b"RIFF" and file_bytes[8:12] == b"WEBP"):
+        raise HTTPException(status_code=400, detail="Invalid WEBP image header.")
+    if ext in (".zip", ".docx", ".pptx", ".xlsx") and not (
+        file_bytes.startswith(b"PK\x03\x04") or file_bytes.startswith(b"PK\x05\x06") or file_bytes.startswith(b"PK\x07\x08")
+    ):
+        raise HTTPException(status_code=400, detail=f"Invalid {ext.upper()} archive header.")
+    return safe_name
 
 
 def _hash_password(password: str, salt_hex: Optional[str] = None) -> Tuple[str, str]:
@@ -506,45 +699,249 @@ def _verify_password(password: str, salt_hex: str, hash_hex: str) -> bool:
         return False
 
 
+def _session_hash(tok: str) -> str:
+    return hashlib.sha256(str(tok or "").encode("utf-8")).hexdigest()[:32]
+
+
 def _ensure_portal_sessions_loaded():
     global _PORTAL_SESSIONS_LOADED
     if _PORTAL_SESSIONS_LOADED:
         return
-    raw = _read_json(PORTAL_SESSIONS_FILE, {})
-    now = time.time()
-    if isinstance(raw, dict):
-        for tok, s in raw.items():
-            if isinstance(s, dict) and float(s.get("expires", 0) or 0) > now:
-                _PORTAL_SESSIONS[tok] = s
-    _PORTAL_SESSIONS_LOADED = True
-
-
-def _persist_portal_sessions():
     with _DATA_LOCK:
+        if _PORTAL_SESSIONS_LOADED:
+            return
+        # Hydrate legacy v27 sessions so zero existing devices are logged out
+        raw = _read_json(PORTAL_SESSIONS_FILE, {})
         now = time.time()
-        clean = {}
+        if isinstance(raw, dict):
+            for tok, s in raw.items():
+                if isinstance(s, dict) and float(s.get("expires", 0) or 0) > now:
+                    _PORTAL_SESSIONS[tok] = s
+        # Hydrate lightweight per-token index
+        _read_json(PORTAL_SESSIONS_INDEX_FILE, {})
+        _PORTAL_SESSIONS_LOADED = True
+
+
+def _save_single_session(tok: str, sess: Dict[str, Any], sync_supabase: bool = True):
+    now = time.time()
+    th = _session_hash(tok)
+    prn = str(sess.get("prn") or "").strip()
+    av = _avatar_ref(prn, sess.get("avatarUrl", ""), signed=False)
+    sess["avatarUrl"] = av
+    sess["lastPersisted"] = now
+    payload = {
+        "prn": prn,
+        "rollNo": sess.get("rollNo", ""),
+        "section": sess.get("section", "I"),
+        "loginId": sess.get("loginId", ""),
+        "credEnc": sess.get("credEnc") or _seal_secret(sess.get("password", "")),
+        "name": sess.get("name", ""),
+        "role": sess.get("role", "student"),
+        "avatarUrl": av,
+        "createdAt": sess.get("createdAt", ""),
+        "lastPersisted": now,
+        "expires": float(sess.get("expires", now + TOKEN_TTL)),
+    }
+    with _DATA_LOCK:
+        _PORTAL_SESSIONS[tok] = sess
+        try:
+            (SESSIONS_DIR / f"{th}.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+        idx = _read_json(PORTAL_SESSIONS_INDEX_FILE, {})
+        if not isinstance(idx, dict):
+            idx = {}
+        # Prune expired index entries opportunistically
+        idx = {k: v for k, v in idx.items() if isinstance(v, dict) and float(v.get("expires", 0) or 0) > now}
+        idx[th] = {"prn": prn, "expires": payload["expires"]}
+        _write_json(PORTAL_SESSIONS_INDEX_FILE, idx)
+
+    if _sb_enabled():
+        if sync_supabase:
+            _sb_kv_set(f"session:{th}", payload)
+        else:
+            threading.Thread(target=_sb_kv_set, args=(f"session:{th}", payload), daemon=True).start()
+
+
+def _lookup_session(tok: str) -> Optional[Dict[str, Any]]:
+    tok = (tok or "").strip()
+    if not tok:
+        return None
+    _ensure_portal_sessions_loaded()
+    now = time.time()
+    sess = _PORTAL_SESSIONS.get(tok)
+    if sess:
+        if float(sess.get("expires", 0) or 0) <= now:
+            _delete_single_session(tok)
+            return None
+        return sess
+
+    # Try per-token local cache or Supabase row session:{tok_hash}
+    th = _session_hash(tok)
+    local_f = SESSIONS_DIR / f"{th}.json"
+    loaded = None
+    if local_f.exists():
+        try:
+            loaded = json.loads(local_f.read_text(encoding="utf-8"))
+        except Exception:
+            loaded = None
+    if not isinstance(loaded, dict) and _sb_enabled():
+        ok, found, val = _sb_kv_get(f"session:{th}")
+        if ok and found and isinstance(val, dict):
+            loaded = val
+            try:
+                local_f.write_text(json.dumps(val, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+    if isinstance(loaded, dict):
+        if float(loaded.get("expires", 0) or 0) <= now:
+            _delete_single_session(tok)
+            return None
+        with _DATA_LOCK:
+            _PORTAL_SESSIONS[tok] = loaded
+        return loaded
+    return None
+
+
+def _delete_single_session(tok: str):
+    tok = (tok or "").strip()
+    if not tok:
+        return
+    th = _session_hash(tok)
+    with _DATA_LOCK:
+        _PORTAL_SESSIONS.pop(tok, None)
+        local_f = SESSIONS_DIR / f"{th}.json"
+        if local_f.exists():
+            try:
+                local_f.unlink()
+            except Exception:
+                pass
+        idx = _read_json(PORTAL_SESSIONS_INDEX_FILE, {})
+        if isinstance(idx, dict) and th in idx:
+            idx.pop(th, None)
+            _write_json(PORTAL_SESSIONS_INDEX_FILE, idx)
+        # Also remove from legacy monolithic portal_sessions.json if present
+        leg = _read_json(PORTAL_SESSIONS_FILE, {})
+        if isinstance(leg, dict) and tok in leg:
+            leg.pop(tok, None)
+            _write_json(PORTAL_SESSIONS_FILE, leg)
+    if _sb_enabled():
+        threading.Thread(target=_sb_kv_delete, args=(f"session:{th}",), daemon=True).start()
+
+
+def _count_active_sessions_by_prn() -> Dict[str, int]:
+    _ensure_portal_sessions_loaded()
+    now = time.time()
+    seen_hashes: Dict[str, str] = {}
+    with _DATA_LOCK:
+        idx = _read_json(PORTAL_SESSIONS_INDEX_FILE, {})
+        if isinstance(idx, dict):
+            for th, meta in idx.items():
+                if isinstance(meta, dict) and float(meta.get("expires", 0) or 0) > now:
+                    p = str(meta.get("prn") or "").strip()
+                    if p:
+                        seen_hashes[th] = p
         for tok, s in list(_PORTAL_SESSIONS.items()):
-            if float(s.get("expires", 0) or 0) <= now:
+            if float(s.get("expires", 0) or 0) > now:
+                p = str(s.get("prn") or "").strip()
+                if p:
+                    seen_hashes[_session_hash(tok)] = p
+    counts: Dict[str, int] = {}
+    for p in seen_hashes.values():
+        counts[p] = counts.get(p, 0) + 1
+    return counts
+
+
+def _revoke_all_sessions_for_prn(prn: str) -> int:
+    _ensure_portal_sessions_loaded()
+    target_prn = str(prn or "").strip()
+    if not target_prn:
+        return 0
+    hashes_to_delete: set = set()
+    removed = 0
+    with _DATA_LOCK:
+        for tok, s in list(_PORTAL_SESSIONS.items()):
+            if str(s.get("prn") or "").strip() == target_prn:
                 _PORTAL_SESSIONS.pop(tok, None)
-                continue
-            prn = str(s.get("prn") or "").strip()
-            av = _avatar_ref(prn, s.get("avatarUrl", ""), signed=False)
-            s["avatarUrl"] = av
-            s["lastPersisted"] = now
-            clean[tok] = {
-                "prn": prn,
-                "rollNo": s.get("rollNo", ""),
-                "section": s.get("section", "I"),
-                "loginId": s.get("loginId", ""),
-                "credEnc": s.get("credEnc") or _seal_secret(s.get("password", "")),
-                "name": s.get("name", ""),
-                "role": s.get("role", "student"),
-                "avatarUrl": av,
-                "createdAt": s.get("createdAt", ""),
-                "lastPersisted": now,
-                "expires": float(s.get("expires", now + TOKEN_TTL)),
-            }
-        _write_json(PORTAL_SESSIONS_FILE, clean)
+                hashes_to_delete.add(_session_hash(tok))
+                removed += 1
+        idx = _read_json(PORTAL_SESSIONS_INDEX_FILE, {})
+        if isinstance(idx, dict):
+            idx_changed = False
+            for th, meta in list(idx.items()):
+                if isinstance(meta, dict) and str(meta.get("prn") or "").strip() == target_prn:
+                    idx.pop(th, None)
+                    hashes_to_delete.add(th)
+                    idx_changed = True
+            if idx_changed:
+                _write_json(PORTAL_SESSIONS_INDEX_FILE, idx)
+        leg = _read_json(PORTAL_SESSIONS_FILE, {})
+        if isinstance(leg, dict):
+            leg_changed = False
+            for tok, s in list(leg.items()):
+                if isinstance(s, dict) and str(s.get("prn") or "").strip() == target_prn:
+                    leg.pop(tok, None)
+                    hashes_to_delete.add(_session_hash(tok))
+                    leg_changed = True
+            if leg_changed:
+                _write_json(PORTAL_SESSIONS_FILE, leg)
+        for th in hashes_to_delete:
+            lf = SESSIONS_DIR / f"{th}.json"
+            if lf.exists():
+                try:
+                    lf.unlink()
+                except Exception:
+                    pass
+    if _sb_enabled() and hashes_to_delete:
+        def _bg_del(hs):
+            for h in hs:
+                _sb_kv_delete(f"session:{h}")
+        threading.Thread(target=_bg_del, args=(list(hashes_to_delete),), daemon=True).start()
+    return max(removed, len(hashes_to_delete))
+
+
+def _update_password_across_sessions(prn: str, pwd: str):
+    target_prn = str(prn or "").strip()
+    if not target_prn or not pwd:
+        return
+    fresh_sealed = _seal_secret(pwd)
+    to_resave = []
+    with _DATA_LOCK:
+        for tok, existing_s in list(_PORTAL_SESSIONS.items()):
+            if str(existing_s.get("prn") or "").strip() == target_prn:
+                existing_s["password"] = pwd
+                existing_s["credEnc"] = fresh_sealed
+                to_resave.append((tok, existing_s))
+    for tok, s in to_resave:
+        _save_single_session(tok, s, sync_supabase=False)
+
+
+def _extract_bearer_or_cookie(request: Request, authorization: Optional[str]) -> str:
+    if authorization and authorization.startswith("Bearer "):
+        return authorization.split(" ", 1)[1].strip()
+    c = (request.cookies.get(SESSION_COOKIE_NAME) or "").strip()
+    return c
+
+
+def _set_session_cookie(resp: Response, tok: str, request: Request):
+    is_https = bool(
+        os.getenv("RENDER")
+        or request.url.scheme == "https"
+        or request.headers.get("x-forwarded-proto") == "https"
+    )
+    resp.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=tok,
+        max_age=TOKEN_TTL,
+        httponly=True,
+        secure=is_https,
+        samesite="lax",
+        path="/",
+    )
+
+
+def _clear_session_cookie(resp: Response):
+    resp.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
 
 
 def _get_session_password(sess: Dict[str, Any]) -> str:
@@ -2114,14 +2511,35 @@ def _save_widget_snapshot(prn: str, section: str, sync_data: Dict[str, Any]):
 
 def get_or_create_widget_token(prn: str) -> str:
     prn = str(prn or "").strip()
-    tokens = _read_json(WIDGET_TOKENS_FILE, {})
-    for tok, p in tokens.items():
-        if str(p) == prn:
-            return tok
-    new_tok = "afw_" + secrets.token_urlsafe(24)
-    tokens[new_tok] = prn
-    _write_json(WIDGET_TOKENS_FILE, tokens)
-    return new_tok
+    with _DATA_LOCK:
+        tokens = _read_json(WIDGET_TOKENS_FILE, {})
+        for tok, p in tokens.items():
+            if str(p) == prn:
+                return tok
+        new_tok = "afw_" + secrets.token_urlsafe(24)
+        tokens[new_tok] = prn
+        _write_json(WIDGET_TOKENS_FILE, tokens)
+        return new_tok
+
+
+def rotate_widget_token(prn: str) -> str:
+    prn = str(prn or "").strip()
+    with _DATA_LOCK:
+        tokens = _read_json(WIDGET_TOKENS_FILE, {})
+        tokens = {t: p for t, p in tokens.items() if str(p) != prn}
+        new_tok = "afw_" + secrets.token_urlsafe(24)
+        tokens[new_tok] = prn
+        _write_json(WIDGET_TOKENS_FILE, tokens)
+        return new_tok
+
+
+def revoke_widget_tokens_for_prn(prn: str):
+    prn = str(prn or "").strip()
+    with _DATA_LOCK:
+        tokens = _read_json(WIDGET_TOKENS_FILE, {})
+        filtered = {t: p for t, p in tokens.items() if str(p) != prn}
+        if len(filtered) != len(tokens):
+            _write_json(WIDGET_TOKENS_FILE, filtered)
 
 
 def _get_vapid_keys() -> Optional[Dict[str, str]]:
@@ -2230,15 +2648,17 @@ def broadcast_assignment_event(item: Dict[str, Any]):
 # =====================================================================
 # 5. PORTAL AUTH DEPENDENCIES & REQUEST MODELS
 # =====================================================================
-def require_user(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
-    _ensure_portal_sessions_loaded()
-    if not authorization or not authorization.startswith("Bearer "):
+def require_user(
+    request: Request,
+    authorization: Optional[str] = Header(default=None),
+) -> Dict[str, Any]:
+    tok = _extract_bearer_or_cookie(request, authorization)
+    if not tok:
         raise HTTPException(status_code=401, detail="Sign in required.")
-    tok = authorization.split(" ", 1)[1].strip()
-    sess = _PORTAL_SESSIONS.get(tok)
+    sess = _lookup_session(tok)
     now = time.time()
     if not sess or float(sess.get("expires", 0) or 0) < now:
-        _PORTAL_SESSIONS.pop(tok, None)
+        _delete_single_session(tok)
         raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
 
     # Live authorization enforcement: revoked CRs and removed students take effect immediately
@@ -2246,8 +2666,7 @@ def require_user(authorization: Optional[str] = Header(default=None)) -> Dict[st
     prn = str(sess.get("prn") or "").strip()
     live_role = resolve_role(login_id, prn)
     if live_role != "admin" and not is_whitelisted(login_id, prn):
-        _PORTAL_SESSIONS.pop(tok, None)
-        threading.Thread(target=_persist_portal_sessions, daemon=True).start()
+        _delete_single_session(tok)
         raise HTTPException(status_code=403, detail="Your portal access has been revoked. Contact Admin.")
 
     sess["role"] = live_role
@@ -2259,11 +2678,11 @@ def require_user(authorization: Optional[str] = Header(default=None)) -> Dict[st
     sess["expires"] = now + TOKEN_TTL
     sess["_token"] = tok
 
-    # Lazily flush extended 30-day expiry to Supabase at most once every 12 hours
+    # Lazily flush extended 30-day expiry (and lazily migrate legacy sessions to per-token row)
     last_p = float(sess.get("lastPersisted", 0) or 0)
     if now - last_p > 12 * 3600:
         sess["lastPersisted"] = now
-        threading.Thread(target=_persist_portal_sessions, daemon=True).start()
+        threading.Thread(target=_save_single_session, args=(tok, sess, False), daemon=True).start()
     return sess
 
 
@@ -2371,6 +2790,7 @@ def _effective_section(user: Dict[str, Any], requested: Optional[str] = None) ->
 @app.get("/api/avatar/{prn}")
 def get_student_avatar(
     prn: str,
+    request: Request,
     exp: Optional[int] = Query(default=None),
     sig: Optional[str] = Query(default=None),
     authorization: Optional[str] = Header(default=None),
@@ -2380,11 +2800,9 @@ def get_student_avatar(
         raise HTTPException(status_code=400, detail="Invalid PRN.")
 
     authorized = _verify_avatar_sig(clean_prn, exp, sig)
-    if not authorized and authorization and authorization.startswith("Bearer "):
-        _ensure_portal_sessions_loaded()
-        tok = authorization.split(" ", 1)[1].strip()
-        s = _PORTAL_SESSIONS.get(tok)
-        if s and float(s.get("expires", 0) or 0) >= time.time():
+    if not authorized:
+        tok = _extract_bearer_or_cookie(request, authorization)
+        if tok and _lookup_session(tok):
             authorized = True
     if not authorized:
         raise HTTPException(status_code=403, detail="Signed or authenticated avatar request required.")
@@ -2417,9 +2835,8 @@ def get_student_avatar(
 
 @app.post("/api/portal/login")
 def portal_login(req: LoginReq, request: Request):
-    xff = request.headers.get("x-forwarded-for", "")
-    client_ip = (xff.split(",")[0].strip() if xff else "") or (request.client.host if request.client else "unknown")
-    _check_login_rate_limit(client_ip)
+    client_ip = _extract_client_ip(request)
+    _check_login_rate_limit(client_ip, req.username)
 
     _ensure_portal_sessions_loaded()
     u_in = req.username.strip()
@@ -2530,14 +2947,10 @@ def portal_login(req: LoginReq, request: Request):
         _save_sync_cache(prn, sync_data)
         _save_cached_auth(prn, u_in, pwd, name, avatar, user_sec, roll_no)
         # Keep any other logged-in devices for this PRN synced with the latest verified ERP password
-        fresh_sealed = _seal_secret(pwd)
-        for existing_s in _PORTAL_SESSIONS.values():
-            if str(existing_s.get("prn") or "").strip() == prn:
-                existing_s["password"] = pwd
-                existing_s["credEnc"] = fresh_sealed
+        _update_password_across_sessions(prn, pwd)
 
     tok = secrets.token_urlsafe(36)
-    _PORTAL_SESSIONS[tok] = {
+    sess_obj = {
         "prn": prn,
         "rollNo": roll_no,
         "section": user_sec,
@@ -2550,10 +2963,10 @@ def portal_login(req: LoginReq, request: Request):
         "createdAt": datetime.now(IST).strftime("%d %b %Y, %I:%M %p"),
         "expires": time.time() + TOKEN_TTL,
     }
-    _persist_portal_sessions()
+    _save_single_session(tok, sess_obj, sync_supabase=True)
 
     redirect_map = {"admin": "/admin", "cr": "/cr", "student": "/dashboard"}
-    return {
+    resp = JSONResponse(content={
         "token": tok,
         "role": role,
         "section": user_sec,
@@ -2564,31 +2977,36 @@ def portal_login(req: LoginReq, request: Request):
         "subjects": DEFAULT_SUBJECTS,
         "announcements": _filter_by_section(_read_json(ANNOUNCEMENTS_FILE, []), user_sec),
         "crAssignments": _filter_by_section(_read_json(CR_ASSIGNMENTS_FILE, []), user_sec),
-    }
+    })
+    _set_session_cookie(resp, tok, request)
+    return resp
 
 
 @app.post("/api/portal/logout")
-def portal_logout(authorization: Optional[str] = Header(default=None)):
-    _ensure_portal_sessions_loaded()
-    if authorization and authorization.startswith("Bearer "):
-        tok = authorization.split(" ", 1)[1].strip()
-        if tok in _PORTAL_SESSIONS:
-            _PORTAL_SESSIONS.pop(tok, None)
-            _persist_portal_sessions()
-    return {"ok": True}
+def portal_logout(request: Request, authorization: Optional[str] = Header(default=None)):
+    tok = _extract_bearer_or_cookie(request, authorization)
+    if tok:
+        _delete_single_session(tok)
+    resp = JSONResponse(content={"ok": True})
+    _clear_session_cookie(resp)
+    return resp
 
 
 @app.post("/api/portal/logout-all")
 def portal_logout_all(user: Dict[str, Any] = Depends(require_user)):
-    _ensure_portal_sessions_loaded()
     my_prn = str(user.get("prn") or "").strip()
-    removed = 0
+    removed = _revoke_all_sessions_for_prn(my_prn)
+    # Also revoke widget links and Web Push subscriptions for this student
+    revoke_widget_tokens_for_prn(my_prn)
     with _DATA_LOCK:
-        for tok in [t for t, s in list(_PORTAL_SESSIONS.items()) if str(s.get("prn") or "").strip() == my_prn]:
-            _PORTAL_SESSIONS.pop(tok, None)
-            removed += 1
-        _persist_portal_sessions()
-    return {"ok": True, "removed": removed}
+        subs = _read_json(PUSH_SUBS_FILE, [])
+        filtered_subs = [s for s in subs if str(s.get("prn") or "").strip() != my_prn]
+        if len(filtered_subs) != len(subs):
+            _write_json(PUSH_SUBS_FILE, filtered_subs)
+    _UPSTREAM_SESSIONS_BY_PRN.pop(my_prn, None)
+    resp = JSONResponse(content={"ok": True, "removed": removed})
+    _clear_session_cookie(resp)
+    return resp
 
 
 @app.get("/api/portal/cached-sync")
@@ -2622,6 +3040,7 @@ def portal_cached_sync(user: Dict[str, Any] = Depends(require_user)):
 
 @app.post("/api/portal/sync")
 def portal_resync(user: Dict[str, Any] = Depends(require_user)):
+    _check_sync_rate_limit(user["prn"])
     pwd = _get_session_password(user)
     if not pwd:
         raise HTTPException(status_code=401, detail="Please sign in again to refresh ERP sync credentials.")
@@ -2840,12 +3259,7 @@ def _build_profile_payload(target_prn: str, viewer: Dict[str, Any]) -> Dict[str,
     show_social = same_sec_or_admin or not hide_other
     active_sessions_count = 0
     if is_self:
-        _ensure_portal_sessions_loaded()
-        now_t = time.time()
-        active_sessions_count = sum(
-            1 for s in _PORTAL_SESSIONS.values()
-            if str(s.get("prn") or "").strip() == prn and float(s.get("expires", 0) or 0) > now_t
-        )
+        active_sessions_count = _count_active_sessions_by_prn().get(prn, 1)
     return {
         "prn": prn,
         "rollNo": str(rec.get("rollNo") or ""),
@@ -2907,45 +3321,13 @@ def _looks_like_binary_doc(content: bytes) -> bool:
     )
 
 
-def _fresh_upstream_from_portal(authorization: Optional[str]) -> Optional[requests.Session]:
-    if not authorization or not authorization.startswith("Bearer "):
-        return None
-    tok = authorization.split(" ", 1)[1].strip()
-    u = _PORTAL_SESSIONS.get(tok)
-    if not u or u["expires"] < time.time():
-        return None
-    try:
-        s = requests.Session()
-        s.headers.update({
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
-            "Referer": f"{BASE_URL}{EP['login_page']}",
-            "Origin": BASE_URL,
-        })
-        s.get(f"{BASE_URL}{EP['login_page']}", timeout=10)
-        s.post(
-            f"{BASE_URL}{EP['login_post']}",
-            data={"j_username": u["loginId"], "j_password": u["password"]},
-            allow_redirects=True,
-            timeout=12,
-        )
-        return s
-    except Exception:
-        return None
-
-
 @app.post("/api/assignment/files")
 def assignment_files(
     req: FilesReq,
     x_session: Optional[str] = Header(default=None),
-    authorization: Optional[str] = Header(default=None),
+    user: Dict[str, Any] = Depends(require_user),
 ):
-    _ensure_portal_sessions_loaded()
-    prn_hint = ""
-    if authorization and authorization.startswith("Bearer "):
-        s_info = _PORTAL_SESSIONS.get(authorization.split(" ", 1)[1].strip())
-        if s_info:
-            prn_hint = str(s_info.get("prn") or "")
-    session = _get_upstream_session(x_session, prn_hint)
+    session = _get_upstream_session(x_session, str(user.get("prn") or ""))
 
     schema_id = req.schemaId.strip()
     if not re.fullmatch(r"[0-9A-Za-z]{8,64}", schema_id):
@@ -3009,15 +3391,9 @@ def assignment_files(
 def material_files(
     req: MaterialFilesReq,
     x_session: Optional[str] = Header(default=None),
-    authorization: Optional[str] = Header(default=None),
+    user: Dict[str, Any] = Depends(require_user),
 ):
-    _ensure_portal_sessions_loaded()
-    prn_hint = ""
-    if authorization and authorization.startswith("Bearer "):
-        s_info = _PORTAL_SESSIONS.get(authorization.split(" ", 1)[1].strip())
-        if s_info:
-            prn_hint = str(s_info.get("prn") or "")
-    session = _get_upstream_session(x_session, prn_hint)
+    session = _get_upstream_session(x_session, str(user.get("prn") or ""))
 
     doc_id = req.documentId.strip()
     if not re.fullmatch(r"[0-9A-Za-z]{8,64}", doc_id):
@@ -3060,17 +3436,17 @@ def assignment_download(
     name: str = Query("file"),
     alt_id: str = Query("", alias="altId"),
     x_session: Optional[str] = Header(default=None),
-    authorization: Optional[str] = Header(default=None),
+    user: Dict[str, Any] = Depends(require_user),
 ):
-    _ensure_portal_sessions_loaded()
-    prn_hint = ""
-    if authorization and authorization.startswith("Bearer "):
-        s_info = _PORTAL_SESSIONS.get(authorization.split(" ", 1)[1].strip())
-        if s_info:
-            prn_hint = str(s_info.get("prn") or "")
-    session = _get_upstream_session(x_session, prn_hint)
+    session = _get_upstream_session(x_session, str(user.get("prn") or ""))
 
-    candidate_ids = [i for i in dict.fromkeys([doc_id.strip(), alt_id.strip()]) if i]
+    clean_doc_id = doc_id.strip()
+    clean_alt_id = alt_id.strip()
+    if not re.fullmatch(r"[0-9A-Za-z_-]{4,96}", clean_doc_id):
+        raise HTTPException(status_code=400, detail="Invalid document ID.")
+    if clean_alt_id and not re.fullmatch(r"[0-9A-Za-z_-]{4,96}", clean_alt_id):
+        clean_alt_id = ""
+    candidate_ids = [i for i in dict.fromkeys([clean_doc_id, clean_alt_id]) if i]
     candidate_types = list(dict.fromkeys([t for t in (file_type, "TEXT", "UPLOADED", "") if t is not None]))
     dl_headers = {
         "Referer": AJAX_HEADERS["Referer"],
@@ -3197,6 +3573,7 @@ def list_shared_notes(
 
 @app.post("/api/notes/upload")
 def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(require_user)):
+    _check_upload_rate_limit(user["prn"], is_admin=(user["role"] == "admin"))
     raw_b64 = req.dataBase64.strip()
     if "," in raw_b64 and raw_b64.lower().startswith("data:"):
         raw_b64 = raw_b64.split(",", 1)[1]
@@ -3214,8 +3591,8 @@ def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(requir
     if file_size > 10 * 1024 * 1024:
         raise HTTPException(status_code=413, detail="File too large (max 10 MB).")
 
+    safe_name = _validate_note_upload(req.fileName, file_bytes)
     note_id = uuid.uuid4().hex[:10]
-    safe_name = re.sub(r'[\x00-\x1f\\/:*?"<>|]', "_", req.fileName.strip() or "note.pdf")
     stored_name = f"{note_id}_{safe_name}"
     drive_meta: Dict[str, str] = {}
     if _gdrive_enabled():
@@ -3622,13 +3999,7 @@ def admin_overview(user: Dict[str, Any] = Depends(require_admin)):
     sec_crs = load_section_crs()
     helpers, helper_by_prn = compute_helper_rankings(None)
 
-    now_t = time.time()
-    active_devices_by_prn: Dict[str, int] = {}
-    for s_obj in _PORTAL_SESSIONS.values():
-        if float(s_obj.get("expires", 0) or 0) > now_t:
-            p_key = str(s_obj.get("prn") or "").strip()
-            if p_key:
-                active_devices_by_prn[p_key] = active_devices_by_prn.get(p_key, 0) + 1
+    active_devices_by_prn = _count_active_sessions_by_prn()
 
     wl_by_prn = {str(s.get("prn") or "").strip(): s for s in wl if s.get("prn")}
 
@@ -3811,42 +4182,33 @@ def issue_sse_ticket(user: Dict[str, Any] = Depends(require_user)):
 
 
 @app.get("/api/portal/events")
-async def portal_events_stream(
-    ticket: Optional[str] = Query(default=None),
-    token: Optional[str] = Query(default=None),
-):
+async def portal_events_stream(ticket: str = Query(...)):
     now = time.time()
-    sub_meta = None
-    if ticket:
-        with _SSE_LOCK:
-            t_obj = _SSE_TICKETS.pop(ticket.strip(), None)
-        if not t_obj or float(t_obj.get("expires", 0) or 0) < now:
-            raise HTTPException(status_code=401, detail="Invalid or expired SSE ticket.")
-        sub_meta = t_obj
-    elif token:
-        # Temporary backward compatibility for already-open tabs before SW refresh
-        _ensure_portal_sessions_loaded()
-        sess = _PORTAL_SESSIONS.get(token.strip())
-        if not sess or float(sess.get("expires", 0) or 0) < now:
-            raise HTTPException(status_code=401, detail="Invalid or expired session token.")
-        sub_meta = {
-            "prn": sess["prn"],
-            "section": normalize_section(sess.get("section") or "I"),
-            "role": resolve_role(sess.get("loginId", ""), sess.get("prn", "")),
-        }
-    else:
-        raise HTTPException(status_code=401, detail="SSE ticket required.")
+    with _SSE_LOCK:
+        t_obj = _SSE_TICKETS.pop(ticket.strip(), None)
+    if not t_obj or float(t_obj.get("expires", 0) or 0) < now:
+        raise HTTPException(status_code=401, detail="Invalid or expired SSE ticket.")
 
     loop = asyncio.get_running_loop()
     q: asyncio.Queue = asyncio.Queue(maxsize=32)
     entry = {
-        "prn": sub_meta["prn"],
-        "section": normalize_section(sub_meta.get("section") or "I"),
-        "role": sub_meta.get("role", "student"),
+        "prn": t_obj["prn"],
+        "section": normalize_section(t_obj.get("section") or "I"),
+        "role": t_obj.get("role", "student"),
         "loop": loop,
         "queue": q,
     }
+    # Cap concurrent SSE streams per PRN (max 8) — evict oldest cleanly if exceeded
     with _SSE_LOCK:
+        same_prn = [s for s in _SSE_SUBSCRIBERS if s.get("prn") == entry["prn"]]
+        while len(same_prn) >= 8:
+            oldest = same_prn.pop(0)
+            if oldest in _SSE_SUBSCRIBERS:
+                _SSE_SUBSCRIBERS.remove(oldest)
+            try:
+                oldest["loop"].call_soon_threadsafe(oldest["queue"].put_nowait, None)
+            except Exception:
+                pass
         _SSE_SUBSCRIBERS.append(entry)
 
     async def event_gen():
@@ -3855,6 +4217,8 @@ async def portal_events_stream(
             while True:
                 try:
                     data = await asyncio.wait_for(q.get(), timeout=25.0)
+                    if data is None:
+                        break
                     ev_name = "announcement"
                     try:
                         parsed_ev = json.loads(data)
@@ -3892,9 +4256,7 @@ def get_vapid_public_key(user: Dict[str, Any] = Depends(require_user)):
 
 @app.post("/api/push/subscribe")
 def push_subscribe(req: PushSubReq, user: Dict[str, Any] = Depends(require_user)):
-    ep = str((req.subscription or {}).get("endpoint") or "").strip()
-    if not ep:
-        raise HTTPException(status_code=400, detail="Missing push endpoint.")
+    ep = _validate_push_endpoint(str((req.subscription or {}).get("endpoint") or ""))
     with _DATA_LOCK:
         subs = _read_json(PUSH_SUBS_FILE, [])
         subs = [s for s in subs if (s.get("subscription") or {}).get("endpoint") != ep]
@@ -3927,24 +4289,34 @@ def get_widget_token(user: Dict[str, Any] = Depends(require_user)):
     }
 
 
+@app.post("/api/widget/rotate")
+def rotate_my_widget_token(user: Dict[str, Any] = Depends(require_user)):
+    tok = rotate_widget_token(user["prn"])
+    return {
+        "ok": True,
+        "widgetToken": tok,
+        "endpointPath": f"/api/widget/summary?token={tok}",
+    }
+
+
 @app.get("/api/widget/summary")
 def get_widget_summary(
+    request: Request,
     token: Optional[str] = Query(default=None),
     authorization: Optional[str] = Header(default=None),
 ):
-    _ensure_portal_sessions_loaded()
     prn = ""
     if token:
         wtoks = _read_json(WIDGET_TOKENS_FILE, {})
         prn = str(wtoks.get(token.strip()) or "").strip()
         if not prn:
-            sess = _PORTAL_SESSIONS.get(token.strip())
-            if sess and sess["expires"] >= time.time():
+            sess = _lookup_session(token.strip())
+            if sess:
                 prn = str(sess.get("prn") or "").strip()
-    if not prn and authorization and authorization.startswith("Bearer "):
-        tok = authorization.split(" ", 1)[1].strip()
-        sess = _PORTAL_SESSIONS.get(tok)
-        if sess and sess["expires"] >= time.time():
+    if not prn:
+        tok = _extract_bearer_or_cookie(request, authorization)
+        sess = _lookup_session(tok) if tok else None
+        if sess:
             prn = str(sess.get("prn") or "").strip()
 
     if not prn:

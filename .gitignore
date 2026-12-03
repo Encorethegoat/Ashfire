@@ -16,6 +16,8 @@ vapid_keys.json
 widget_tokens.json
 sync_snapshots.json
 portal_sessions.json
+portal_sessions_index.json
+sessions_cache/
 portal_auth.json
 sync_cache.json
 avatars.json

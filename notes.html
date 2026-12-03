@@ -41,10 +41,10 @@
           <option value="Lab Manual">Lab Manual</option>
           <option value="PYQ / Exam">PYQ / Exam</option>
         </select>
-        <input id="nFile" type="file" required style="padding:8px;">
+        <input id="nFile" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.txt,.md,.zip,.py,.c,.cpp,.h,.java,.js,.css,.sql" required style="padding:8px;">
         <input id="nDesc" placeholder="Description (optional)" style="grid-column:1 / -1;">
         <div style="grid-column:1 / -1;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-          <span class="mono" style="font-size:11px;font-weight:800;">Maximum file size: 10 MB · Visible to all students</span>
+          <span class="mono" style="font-size:11px;font-weight:800;">Max 10 MB (PDF, Docs, Images, ZIP, Code) · Visible to all students</span>
           <button id="uploadBtn" type="submit" class="btn btn-mint">Upload File</button>
         </div>
       </form>
