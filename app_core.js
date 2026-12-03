@@ -98,6 +98,16 @@ const Portal = {
   },
 
   logout() {
+    const tok = this.getToken();
+    if (tok) {
+      try {
+        fetch("/api/portal/logout", {
+          method: "POST",
+          headers: { "Authorization": `Bearer ${tok}` },
+          keepalive: true
+        }).catch(() => {});
+      } catch {}
+    }
     if (this._sse) { try { this._sse.close(); } catch {} }
     if (this._pollTimer) clearInterval(this._pollTimer);
     const savedTheme = this.getTheme();
@@ -131,6 +141,60 @@ const Portal = {
       .replace(/'/g, "&#39;");
   },
 
+
+
+
+  async logoutAllDevices(btnEl = null) {
+    if (!confirm("Sign out AshFire on ALL logged-in devices (including lab PCs and other phones)?")) return;
+    if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Signing out..."; }
+    try {
+      await this.api("/api/portal/logout-all", { method: "POST" });
+    } catch {}
+    if (this._sse) { try { this._sse.close(); } catch {} }
+    if (this._pollTimer) clearInterval(this._pollTimer);
+    const savedTheme = this.getTheme();
+    localStorage.clear();
+    localStorage.setItem("af_theme", savedTheme);
+    window.location.href = "/login";
+  },
+
+  async pullCachedSync() {
+    // Pulls fresh data synced on another device from Supabase cache WITHOUT hitting ERP
+    try {
+      const local = this.getData()?.syncData || {};
+      const localMs = Number(local.syncedAtMs || 0);
+      const localNeeds = Boolean(local.needsSync) || !local.syncedAt || local.syncedAt === "Not synced yet";
+      const res = await this.api("/api/portal/cached-sync");
+      if (res && res.hasCache && res.syncData) {
+        const srvMs = Number(res.syncedAtMs || res.syncData.syncedAtMs || 0);
+        if ((srvMs > localMs) || (localNeeds && (res.syncData.courses || []).length > 0 && (local.courses || []).length === 0)) {
+          this.saveSession(res);
+          return true;
+        }
+      }
+    } catch {}
+    return false;
+  },
+
+  renderSyncBanner(slotId) {
+    const slot = document.getElementById(slotId);
+    if (!slot) return;
+    const data = this.getData();
+    const sd = data?.syncData || {};
+    const needsSync = Boolean(sd.needsSync) || !sd.syncedAt || sd.syncedAt === "Not synced yet";
+    if (!needsSync) {
+      slot.style.display = "none";
+      return;
+    }
+    slot.style.display = "flex";
+    slot.innerHTML = `
+      <div style="min-width:0;flex:1;">
+        <div class="display" style="font-size:12.5px;letter-spacing:0.3px;">STEADY MODE · NOTIFICATIONS LIVE</div>
+        <div class="mono" style="font-size:11px;font-weight:700;margin-top:2px;">Tap Sync before checking live marks, attendance, or ERP files.</div>
+      </div>
+      <button type="button" class="btn btn-sm" style="background:#070709;color:#FFE14D;border-color:#070709;" onclick="Portal.resync(this)">Sync Now</button>
+    `;
+  },
 
   buildCalendarUrl(item) {
     const title = `${item.subjectCode || item.subject || "Assignment"}: ${item.title || "Deadline"}`;
@@ -215,6 +279,10 @@ const Portal = {
     const r = await fetch(url, { ...opts, headers });
     const d = await r.json().catch(() => ({}));
     if (r.status === 401 && !url.includes("/login")) {
+      // Never log out the user when an upstream ERP attachment/material session expires — just ask them to Sync!
+      if (url.includes("/assignment/") || url.includes("/material/")) {
+        throw new Error(d.detail || "ERP session not active. Tap Sync first to load live files from ERP.");
+      }
       this.logout();
       throw new Error("Session expired.");
     }

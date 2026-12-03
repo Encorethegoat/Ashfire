@@ -34,6 +34,8 @@
       </div>
     </div>
 
+    <div id="syncNoticeBanner" class="bento-card card-yellow" style="display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;margin-bottom:14px;"></div>
+
     <div class="bento-grid">
       <!-- Column 1: Profile Card + Attendance Ring -->
       <div class="bento-col profile-att-pair">
@@ -122,6 +124,8 @@
   const state = Portal.requireAuth();
   if (state && state.syncData) {
     Portal.mountMobileDock("dashboard");
+    Portal.renderSyncBanner("syncNoticeBanner");
+    Portal.pullCachedSync().then(updated => { if (updated) window.location.reload(); });
     const { syncData } = state;
     const p = syncData.profile || {};
     const ov = syncData.overall || {};
@@ -178,32 +182,49 @@
       const anns = feed.announcements || [];
       document.getElementById("annCount").textContent = anns.length;
       document.getElementById("annList").innerHTML = anns.length
-        ? anns.slice(0, 6).map(a => `
+        ? anns.slice(0, 6).map(a => {
+            const hasDl = Boolean(a.deadlineDate);
+            const dlOverdue = hasDl && a.deadlineTs && Date.now() > Number(a.deadlineTs);
+            const calObj = { title: a.title, subject: a.section === "ALL" ? "All Classes" : ("Sec " + (a.section || "")), dueDate: a.deadlineDate, dueTs: a.deadlineTs, notes: a.message };
+            return `
             <div style="padding:10px 12px;background:var(--bg);border:2px solid var(--border);border-radius:12px;">
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
                 <strong style="font-size:13px;word-break:break-word;">${Portal.escapeHtml(a.title)}</strong>
                 <span class="tag ${a.priority === 'urgent' ? 'urgent' : 'neutral'}">${Portal.escapeHtml(a.role)}</span>
               </div>
               <div style="font-size:12px;color:var(--muted);margin-top:4px;word-break:break-word;font-weight:600;">${Portal.escapeHtml(a.message)}</div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:6px;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:6px;">
                 ${a.eventDate ? `<span class="tag yellow" style="font-size:10px;padding:2px 7px;">${Portal.escapeHtml(a.eventDate)}</span>` : ""}
+                ${hasDl ? `<span class="tag ${dlOverdue ? 'overdue' : 'urgent'}" style="font-size:10px;padding:2px 7px;">DUE: ${Portal.escapeHtml(a.deadlineDate)}</span>` : ""}
+                ${(hasDl && !dlOverdue) ? `<a href="${Portal.escapeHtml(Portal.buildCalendarUrl(calObj))}" target="_blank" rel="noopener" class="tag cyan" style="font-size:10px;padding:2px 7px;">+ Cal</a>` : ""}
                 <span class="mono" style="font-size:10px;color:var(--muted);">Posted ${Portal.escapeHtml(a.createdAt || "")}</span>
               </div>
-            </div>`).join("")
+            </div>`;
+          }).join("")
         : `<div class="mono" style="font-size:12px;color:var(--muted);">No announcements.</div>`;
 
-      // Filter out overdue deadlines from Upcoming Deadlines
+      // Filter out overdue deadlines from Upcoming Deadlines (includes announcements with deadlines!)
+      const annDeadlines = anns
+        .filter(a => a.deadlineDate && !Portal.isDeadlineOverdue({ dueTs: a.deadlineTs, dueDate: a.deadlineDate }))
+        .map(a => ({
+          title: a.title,
+          subject: a.role === "ADMIN" ? "Admin Notice" : "CR Notice",
+          dueDate: a.deadlineDate,
+          dueTs: a.deadlineTs,
+          notes: a.message,
+          link: ""
+        }));
       const crAsgns = (feed.crAssignments || [])
         .filter(x => !Portal.isDeadlineOverdue(x))
         .map(x => ({
-          title: x.title, subject: x.subject, dueDate: x.dueDate, dueTs: x.dueTs, notes: x.notes, downloadUrl: x.downloadUrl, link: x.downloadUrl
+          title: x.title, subject: x.subject, dueDate: x.dueDate, dueTs: x.dueTs, notes: x.notes, downloadUrl: x.downloadUrl, link: x.downloadUrl || ""
         }));
       const pendingSynced = syncedAssignments
         .filter(a => a.isPending && !Portal.isDeadlineOverdue(a))
         .map(a => ({
           title: a.title, subject: a.subjectCode, subjectName: a.subjectName, dueDate: a.dueDate || "No due date", dueTs: a.dueTs, description: a.description, link: ""
         }));
-      const combined = [...crAsgns, ...pendingSynced].slice(0, 6);
+      const combined = [...annDeadlines, ...crAsgns, ...pendingSynced].slice(0, 6);
 
       document.getElementById("dueList").innerHTML = combined.length
         ? combined.map(d => `

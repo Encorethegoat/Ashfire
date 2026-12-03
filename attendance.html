@@ -29,6 +29,8 @@
       </div>
     </div>
 
+    <div id="syncNoticeBanner" class="bento-card card-yellow" style="display:none;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:12px 16px;margin-bottom:14px;"></div>
+
     <!-- Main Subrow Navigation (Decluttered View Switcher) -->
     <div class="subrow-bar" id="mainSubrow">
       <button type="button" class="subrow-btn active" data-tab="subjects" onclick="switchMainTab('subjects')">
@@ -210,7 +212,7 @@
           </div>
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
             <a href="${Portal.escapeHtml(Portal.buildCalendarUrl(x))}" target="_blank" rel="noopener" class="btn btn-yellow btn-sm" title="Add deadline to Google Calendar">+ Cal</a>
-            <a href="${Portal.escapeHtml(x.downloadUrl)}" target="_blank" class="btn btn-sm">Open</a>
+            ${x.downloadUrl ? `<a href="${Portal.escapeHtml(x.downloadUrl)}" target="_blank" class="btn btn-sm">Open</a>` : ""}
           </div>
         </div>
       </div>`;
@@ -524,6 +526,8 @@
   // === INIT ===
   if (state && state.syncData) {
     Portal.mountMobileDock("attendance");
+    Portal.renderSyncBanner("syncNoticeBanner");
+    Portal.pullCachedSync().then(updated => { if (updated) window.location.reload(); });
     // Sort courses cleanly by subjectCode
     _courses = [...(state.syncData.courses || [])].sort((a, b) =>
       String(a.subjectCode || "").localeCompare(String(b.subjectCode || ""))

@@ -1,5 +1,7 @@
 import asyncio
 import base64
+import hashlib
+import hmac
 import json
 import math
 import os
@@ -18,16 +20,18 @@ from urllib.parse import quote, urljoin
 import requests
 from requests.adapters import HTTPAdapter
 import uvicorn
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 app = FastAPI(title="AshFire Student Portal")
 
+_EXTRA_ORIGINS = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "").split(",") if o.strip()]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_EXTRA_ORIGINS,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|.*\.onrender\.com|.*\.ngrok-free\.dev)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -64,6 +68,10 @@ PUSH_SUBS_FILE = ROOT_DIR / "push_subscriptions.json"
 VAPID_FILE = ROOT_DIR / "vapid_keys.json"
 WIDGET_TOKENS_FILE = ROOT_DIR / "widget_tokens.json"
 SYNC_SNAPSHOTS_FILE = ROOT_DIR / "sync_snapshots.json"
+PORTAL_SESSIONS_FILE = ROOT_DIR / "portal_sessions.json"
+PORTAL_AUTH_FILE = ROOT_DIR / "portal_auth.json"
+SYNC_CACHE_FILE = ROOT_DIR / "sync_cache.json"
+AVATARS_FILE = ROOT_DIR / "avatars.json"
 DEFAULT_SUBJECTS: List[Dict[str, str]] = CFG.get("default_subjects", [
     {"code": "CSE1001", "name": "Applied Computational Mathematics"},
     {"code": "CSE1002", "name": "Basic Electrical and Electronics Engineering"},
@@ -82,7 +90,7 @@ CR_EMAILS = {e.strip().lower() for e in CFG.get("cr_emails", []) if e}
 CR_PRNS = {str(p).strip() for p in CFG.get("cr_prns", []) if p}
 
 IST = timezone(timedelta(hours=5, minutes=30))
-TOKEN_TTL = 7 * 24 * 3600
+TOKEN_TTL = 30 * 24 * 3600
 ERP_SESSION_TTL = 2 * 3600
 
 NO_CACHE_HEADERS = {
@@ -97,9 +105,13 @@ AJAX_HEADERS = {
     "Referer": f"{BASE_URL}{EP['ajax_referer']}",
 }
 
-_DATA_LOCK = threading.Lock()
+_DATA_LOCK = threading.RLock()
+_LOGIN_ATTEMPTS: Dict[str, List[float]] = {}
+_LOGIN_RATE_LOCK = threading.Lock()
 _PORTAL_SESSIONS: Dict[str, Dict[str, Any]] = {}
+_PORTAL_SESSIONS_LOADED = False
 _UPSTREAM_SESSIONS: Dict[str, Dict[str, Any]] = {}
+_UPSTREAM_SESSIONS_BY_PRN: Dict[str, Dict[str, Any]] = {}
 _SSE_SUBSCRIBERS: List[Dict[str, Any]] = []
 _SSE_LOCK = threading.Lock()
 
@@ -132,6 +144,10 @@ _SB_SYNC_FILES = {
     "vapid_keys.json",
     "widget_tokens.json",
     "sync_snapshots.json",
+    "portal_sessions.json",
+    "portal_auth.json",
+    "sync_cache.json",
+    "avatars.json",
 }
 
 
@@ -343,7 +359,7 @@ def _write_json(path: Path, data: Any):
             pass
     if _sb_enabled() and key in _SB_SYNC_FILES:
         # Write synchronously for critical small files so data is guaranteed persisted before response returns
-        if key in ("cr_announcements.json", "cr_assignments.json", "section_crs.json", "user_profiles.json", "helper_credits.json", "shared_notes.json"):
+        if key in ("cr_announcements.json", "cr_assignments.json", "section_crs.json", "user_profiles.json", "helper_credits.json", "shared_notes.json", "portal_sessions.json", "portal_auth.json"):
             _sb_kv_set(key, data)
         else:
             threading.Thread(target=_sb_kv_set, args=(key, data), daemon=True).start()
@@ -362,6 +378,265 @@ def _verify_supabase_on_startup():
         print(f"[Supabase] Connected OK ({SUPABASE_URL}) — {cnt} saved announcements found.", flush=True)
     else:
         print(f"[Supabase] WARNING: Could not reach ashfire_kv table. Check SUPABASE_URL / SUPABASE_SERVICE_KEY.", flush=True)
+    _ensure_portal_sessions_loaded()
+
+# --- PERSISTENT MULTI-DEVICE AUTH & STEADY SESSION HELPERS ---
+def _legacy_secret_key() -> bytes:
+    seed = f"{SUPABASE_KEY}|{BASE_URL}|ashfire-v22-steady-key".encode("utf-8")
+    return hashlib.sha256(seed).digest()
+
+
+def _server_secret_key() -> bytes:
+    custom = (os.getenv("SESSION_ENC_KEY") or CFG.get("session_enc_key") or "").strip()
+    if custom:
+        return hashlib.sha256(f"{custom}|ashfire-v23-aesgcm".encode("utf-8")).digest()
+    return _legacy_secret_key()
+
+
+def _seal_secret(plain: str) -> str:
+    if not plain:
+        return ""
+    key = _server_secret_key()
+    raw = plain.encode("utf-8")
+    try:
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        nonce = secrets.token_bytes(12)
+        ct = AESGCM(key).encrypt(nonce, raw, None)
+        return "gcm:" + base64.urlsafe_b64encode(nonce + ct).decode("ascii")
+    except Exception:
+        nonce = secrets.token_bytes(16)
+        stream = bytearray()
+        counter = 0
+        while len(stream) < len(raw):
+            stream.extend(hashlib.sha256(key + nonce + counter.to_bytes(4, "big")).digest())
+            counter += 1
+        ct = bytes(a ^ b for a, b in zip(raw, stream[:len(raw)]))
+        tag = hmac.new(key, nonce + ct, hashlib.sha256).digest()[:16]
+        return base64.urlsafe_b64encode(nonce + tag + ct).decode("ascii")
+
+
+def _unseal_legacy(sealed: str, key: bytes) -> str:
+    try:
+        blob = base64.urlsafe_b64decode(sealed.encode("ascii"))
+        if len(blob) < 32:
+            return ""
+        nonce, tag, ct = blob[:16], blob[16:32], blob[32:]
+        expected = hmac.new(key, nonce + ct, hashlib.sha256).digest()[:16]
+        if not hmac.compare_digest(tag, expected):
+            return ""
+        stream = bytearray()
+        counter = 0
+        while len(stream) < len(ct):
+            stream.extend(hashlib.sha256(key + nonce + counter.to_bytes(4, "big")).digest())
+            counter += 1
+        return bytes(a ^ b for a, b in zip(ct, stream[:len(ct)])).decode("utf-8")
+    except Exception:
+        return ""
+
+
+def _unseal_secret(sealed: str) -> str:
+    if not sealed:
+        return ""
+    keys_to_try = [_server_secret_key()]
+    leg = _legacy_secret_key()
+    if leg != keys_to_try[0]:
+        keys_to_try.append(leg)
+
+    if sealed.startswith("gcm:"):
+        try:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            blob = base64.urlsafe_b64decode(sealed[4:].encode("ascii"))
+            if len(blob) < 28:
+                return ""
+            nonce, ct = blob[:12], blob[12:]
+            for k in keys_to_try:
+                try:
+                    return AESGCM(k).decrypt(nonce, ct, None).decode("utf-8")
+                except Exception:
+                    continue
+        except Exception:
+            return ""
+        return ""
+
+    # Backward-compatible decode for existing v22 sessions in Supabase
+    for k in keys_to_try:
+        res = _unseal_legacy(sealed, k)
+        if res:
+            return res
+    return ""
+
+
+def _check_login_rate_limit(client_ip: str, limit: int = 12, window_sec: int = 300):
+    now = time.time()
+    ip = (client_ip or "unknown").strip()
+    with _LOGIN_RATE_LOCK:
+        stamps = [t for t in _LOGIN_ATTEMPTS.get(ip, []) if now - t < window_sec]
+        if len(stamps) >= limit:
+            _LOGIN_ATTEMPTS[ip] = stamps
+            raise HTTPException(
+                status_code=429,
+                detail="Too many login attempts. Please wait a few minutes and try again.",
+            )
+        stamps.append(now)
+        _LOGIN_ATTEMPTS[ip] = stamps
+
+
+def _hash_password(password: str, salt_hex: Optional[str] = None) -> Tuple[str, str]:
+    salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100000)
+    return salt.hex(), dk.hex()
+
+
+def _verify_password(password: str, salt_hex: str, hash_hex: str) -> bool:
+    if not salt_hex or not hash_hex:
+        return False
+    try:
+        _, calc = _hash_password(password, salt_hex)
+        return hmac.compare_digest(calc, hash_hex)
+    except Exception:
+        return False
+
+
+def _ensure_portal_sessions_loaded():
+    global _PORTAL_SESSIONS_LOADED
+    if _PORTAL_SESSIONS_LOADED:
+        return
+    raw = _read_json(PORTAL_SESSIONS_FILE, {})
+    now = time.time()
+    if isinstance(raw, dict):
+        for tok, s in raw.items():
+            if isinstance(s, dict) and float(s.get("expires", 0) or 0) > now:
+                _PORTAL_SESSIONS[tok] = s
+    _PORTAL_SESSIONS_LOADED = True
+
+
+def _persist_portal_sessions():
+    with _DATA_LOCK:
+        now = time.time()
+        clean = {}
+        for tok, s in list(_PORTAL_SESSIONS.items()):
+            if float(s.get("expires", 0) or 0) <= now:
+                _PORTAL_SESSIONS.pop(tok, None)
+                continue
+            prn = str(s.get("prn") or "").strip()
+            av = _avatar_ref(prn, s.get("avatarUrl", ""))
+            s["avatarUrl"] = av
+            clean[tok] = {
+                "prn": prn,
+                "rollNo": s.get("rollNo", ""),
+                "section": s.get("section", "I"),
+                "loginId": s.get("loginId", ""),
+                "credEnc": s.get("credEnc") or _seal_secret(s.get("password", "")),
+                "name": s.get("name", ""),
+                "role": s.get("role", "student"),
+                "avatarUrl": av,
+                "createdAt": s.get("createdAt", ""),
+                "expires": float(s.get("expires", now + TOKEN_TTL)),
+            }
+        _write_json(PORTAL_SESSIONS_FILE, clean)
+
+
+def _get_session_password(sess: Dict[str, Any]) -> str:
+    if sess.get("password"):
+        return str(sess["password"])
+    if sess.get("credEnc"):
+        pwd = _unseal_secret(str(sess["credEnc"]))
+        if pwd:
+            sess["password"] = pwd
+            return pwd
+    return ""
+
+
+def _find_cached_auth(u_in: str) -> Optional[Dict[str, Any]]:
+    auth_db = _read_json(PORTAL_AUTH_FILE, {})
+    if not isinstance(auth_db, dict):
+        return None
+    u_low = u_in.strip().lower()
+    if u_in.strip() in auth_db:
+        return auth_db[u_in.strip()]
+    for entry in auth_db.values():
+        if not isinstance(entry, dict):
+            continue
+        if str(entry.get("loginId") or "").strip().lower() == u_low or str(entry.get("email") or "").strip().lower() == u_low or str(entry.get("prn") or "").strip().lower() == u_low:
+            return entry
+    return None
+
+
+def _store_avatar(prn: str, data_uri: str) -> str:
+    prn = str(prn or "").strip()
+    if not prn or prn == "-":
+        return data_uri or ""
+    uri = str(data_uri or "").strip()
+    if uri.startswith("data:image/") and "svg+xml" not in uri[:32].lower():
+        with _DATA_LOCK:
+            av_db = _read_json(AVATARS_FILE, {})
+            if not isinstance(av_db, dict):
+                av_db = {}
+            if av_db.get(prn) != uri:
+                av_db[prn] = uri
+                _write_json(AVATARS_FILE, av_db)
+    return f"/api/avatar/{quote(prn, safe='')}"
+
+
+def _avatar_ref(prn: str, existing_uri: str = "") -> str:
+    prn = str(prn or "").strip()
+    if not prn or prn == "-":
+        return existing_uri or ""
+    uri = str(existing_uri or "").strip()
+    if uri.startswith("data:image/"):
+        return _store_avatar(prn, uri)
+    return f"/api/avatar/{quote(prn, safe='')}"
+
+
+def _save_cached_auth(prn: str, login_id: str, password: str, name: str, avatar_url: str, section: str, roll_no: str):
+    if not prn or prn == "-":
+        return
+    with _DATA_LOCK:
+        auth_db = _read_json(PORTAL_AUTH_FILE, {})
+        if not isinstance(auth_db, dict):
+            auth_db = {}
+        salt_hex, hash_hex = _hash_password(password)
+        rec = find_student_record(login_id, prn) or {}
+        av_ref = _avatar_ref(prn, avatar_url)
+        auth_db[prn] = {
+            "prn": prn,
+            "loginId": login_id.strip(),
+            "email": str(rec.get("email") or "").strip().lower(),
+            "salt": salt_hex,
+            "hash": hash_hex,
+            "name": name,
+            "avatarUrl": av_ref,
+            "section": section,
+            "rollNo": roll_no,
+            "updatedAt": datetime.now(IST).strftime("%d %b %Y, %I:%M %p"),
+        }
+        _write_json(PORTAL_AUTH_FILE, auth_db)
+
+
+def _save_sync_cache(prn: str, sync_data: Dict[str, Any]):
+    if not prn or prn == "-":
+        return
+    with _DATA_LOCK:
+        cache = _read_json(SYNC_CACHE_FILE, {})
+        if not isinstance(cache, dict):
+            cache = {}
+        # Keep a lightweight copy without temporary upstream token or inline base64 avatar
+        entry = {k: v for k, v in sync_data.items() if k != "syncSessionToken"}
+        if isinstance(entry.get("profile"), dict):
+            prof_copy = dict(entry["profile"])
+            prof_copy["avatarUrl"] = _avatar_ref(prn, prof_copy.get("avatarUrl", ""))
+            entry["profile"] = prof_copy
+        entry["syncedAtMs"] = int(entry.get("syncedAtMs") or time.time() * 1000)
+        cache[prn] = entry
+        _write_json(SYNC_CACHE_FILE, cache)
+
+
+def _get_sync_cache(prn: str) -> Optional[Dict[str, Any]]:
+    cache = _read_json(SYNC_CACHE_FILE, {})
+    if isinstance(cache, dict) and prn in cache and isinstance(cache[prn], dict):
+        return cache[prn]
+    return None
+
 
 
 def normalize_section(sec: Optional[str]) -> str:
@@ -492,11 +767,12 @@ def load_user_profiles() -> Dict[str, Dict[str, Any]]:
     return data if isinstance(data, dict) else {}
 
 
-def get_custom_profile(prn: str) -> Dict[str, str]:
+def get_custom_profile(prn: str) -> Dict[str, Any]:
     p = load_user_profiles().get(str(prn or "").strip(), {})
     return {
         "bio": str(p.get("bio") or "").strip(),
         "instagram": clean_instagram_handle(str(p.get("instagram") or "")),
+        "hideFromOtherSections": bool(p.get("hideFromOtherSections", False)),
     }
 
 
@@ -537,7 +813,7 @@ def _get_primary_admin_contact() -> Dict[str, str]:
     lb = _read_json(LEADERBOARD_FILE, {}).get(admin_prn, {})
     custom = get_custom_profile(admin_prn)
     name = _resolve_display_name(lb.get("name") or rec.get("name"), admin_prn)
-    avatar = lb.get("avatarUrl") or generate_initials_svg(name, admin_prn)
+    avatar = _avatar_ref(admin_prn, lb.get("avatarUrl") or "")
     return {
         "prn": admin_prn,
         "name": name,
@@ -765,20 +1041,25 @@ def fetch_student_pfp_base64(session: requests.Session, academic_info: dict) -> 
 # =====================================================================
 # 4. UPSTREAM ACADEMIC SYNC ENGINE (ATTENDANCE, MARKS, ASSIGNMENTS)
 # =====================================================================
-def _new_upstream_session(session: requests.Session) -> str:
+def _new_upstream_session(session: requests.Session, prn: str = "") -> str:
     now = time.time()
     for k in [k for k, v in list(_UPSTREAM_SESSIONS.items()) if v["expires"] < now]:
         _UPSTREAM_SESSIONS.pop(k, None)
     tok = secrets.token_urlsafe(32)
-    _UPSTREAM_SESSIONS[tok] = {"session": session, "expires": now + ERP_SESSION_TTL}
+    entry = {"session": session, "expires": now + ERP_SESSION_TTL, "token": tok}
+    _UPSTREAM_SESSIONS[tok] = entry
+    if prn and prn != "-":
+        _UPSTREAM_SESSIONS_BY_PRN[str(prn).strip()] = entry
     return tok
 
 
-def _get_upstream_session(tok: Optional[str]) -> requests.Session:
+def _get_upstream_session(tok: Optional[str], prn: str = "") -> requests.Session:
     entry = _UPSTREAM_SESSIONS.get(tok or "")
+    if (not entry or entry["expires"] < time.time()) and prn:
+        entry = _UPSTREAM_SESSIONS_BY_PRN.get(str(prn).strip())
     if not entry or entry["expires"] < time.time():
         _UPSTREAM_SESSIONS.pop(tok or "", None)
-        raise HTTPException(status_code=401, detail="Sync session expired. Please re-sync.")
+        raise HTTPException(status_code=401, detail="ERP session not active. Tap Sync first to fetch live files from ERP.")
     entry["expires"] = time.time() + ERP_SESSION_TTL
     return entry["session"]
 
@@ -1235,8 +1516,10 @@ def sync_student_account(username: str, password: str, target_pct: float = 75.0)
     pfp_uri, full_name = fetch_student_pfp_base64(session, academic_info)
     student_prn = str(academic_info.get("studUniqueNo", "-")).strip()
     display_name = _resolve_display_name(full_name, student_prn, username)
-    if not pfp_uri:
-        pfp_uri = generate_initials_svg(display_name, student_prn)
+    if pfp_uri:
+        pfp_uri = _store_avatar(student_prn, pfp_uri)
+    else:
+        pfp_uri = _avatar_ref(student_prn, "")
 
     terms_resp = session.get(f"{BASE_URL}{EP['terms']}", headers=AJAX_HEADERS, timeout=10)
     terms_data = terms_resp.json() if terms_resp.status_code == 200 else []
@@ -1421,8 +1704,9 @@ def sync_student_account(username: str, password: str, target_pct: float = 75.0)
         "courses": courses,
         "assignments": assignments_list,
         "materials": materials_list,
-        "syncSessionToken": _new_upstream_session(session),
+        "syncSessionToken": _new_upstream_session(session, student_prn),
         "syncedAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
+        "syncedAtMs": int(time.time() * 1000),
     }
 
 
@@ -1459,26 +1743,27 @@ def _update_leaderboard_cache(sync_data: Dict[str, Any]):
             "conducted": int((c.get("metrics") or {}).get("conducted", 0) or 0),
         })
 
-    cache = _read_json(LEADERBOARD_FILE, {})
-    rec = find_student_record("", prn) or {}
-    sec = normalize_section(rec.get("section") or prof.get("division") or "I")
-    cache[prn] = {
-        "prn": prn,
-        "rollNo": str(rec.get("rollNo") or ""),
-        "section": sec,
-        "name": _resolve_display_name(prof.get("name"), prn),
-        "avatarUrl": prof.get("avatarUrl") or generate_initials_svg(prof.get("name") or prn, prn),
-        "marksObtained": round(obt, 2),
-        "marksMax": round(denom, 2),
-        "marksPct": marks_pct,
-        "attendancePct": float(ov.get("current_pct", 0) or 0),
-        "present": int(ov.get("present", 0) or 0),
-        "conducted": int(ov.get("conducted", 0) or 0),
-        "subjects": subjects,
-        "updatedAt": int(time.time() * 1000),
-        "updatedLabel": datetime.now(IST).strftime("%d %b, %I:%M %p"),
-    }
-    _write_json(LEADERBOARD_FILE, cache)
+    with _DATA_LOCK:
+        cache = _read_json(LEADERBOARD_FILE, {})
+        rec = find_student_record("", prn) or {}
+        sec = normalize_section(rec.get("section") or prof.get("division") or "I")
+        cache[prn] = {
+            "prn": prn,
+            "rollNo": str(rec.get("rollNo") or ""),
+            "section": sec,
+            "name": _resolve_display_name(prof.get("name"), prn),
+            "avatarUrl": _avatar_ref(prn, prof.get("avatarUrl") or ""),
+            "marksObtained": round(obt, 2),
+            "marksMax": round(denom, 2),
+            "marksPct": marks_pct,
+            "attendancePct": float(ov.get("current_pct", 0) or 0),
+            "present": int(ov.get("present", 0) or 0),
+            "conducted": int(ov.get("conducted", 0) or 0),
+            "subjects": subjects,
+            "updatedAt": int(time.time() * 1000),
+            "updatedLabel": datetime.now(IST).strftime("%d %b, %I:%M %p"),
+        }
+        _write_json(LEADERBOARD_FILE, cache)
     _save_widget_snapshot(prn, sec, sync_data)
 
 
@@ -1517,7 +1802,7 @@ def compute_helper_rankings(section: Optional[str] = None) -> Tuple[List[Dict[st
             wl_entry = wl_by_prn.get(prn, {})
             prof_entry = profiles.get(prn, {})
             name = _resolve_display_name(lb_entry.get("name") if not _is_prn_like_name(lb_entry.get("name")) else (fallback_name if not _is_prn_like_name(fallback_name) else wl_entry.get("name")), prn)
-            avatar = lb_entry.get("avatarUrl") or fallback_avatar or generate_initials_svg(name, prn)
+            avatar = _avatar_ref(prn, lb_entry.get("avatarUrl") or fallback_avatar or "")
             stats[prn] = {
                 "prn": prn,
                 "rollNo": str(wl_entry.get("rollNo") or lb_entry.get("rollNo") or ""),
@@ -1769,14 +2054,16 @@ def broadcast_assignment_event(item: Dict[str, Any]):
 # 5. PORTAL AUTH DEPENDENCIES & REQUEST MODELS
 # =====================================================================
 def require_user(authorization: Optional[str] = Header(default=None)) -> Dict[str, Any]:
+    _ensure_portal_sessions_loaded()
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="Sign in required.")
     tok = authorization.split(" ", 1)[1].strip()
     sess = _PORTAL_SESSIONS.get(tok)
-    if not sess or sess["expires"] < time.time():
+    if not sess or float(sess.get("expires", 0) or 0) < time.time():
         _PORTAL_SESSIONS.pop(tok, None)
         raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
     sess["expires"] = time.time() + TOKEN_TTL
+    sess["_token"] = tok
     return sess
 
 
@@ -1804,13 +2091,14 @@ class AnnouncementReq(BaseModel):
     priority: str = "normal"
     section: Optional[str] = None
     eventDate: Optional[str] = None
+    deadline: Optional[str] = None
 
 
 class CrAssignmentReq(BaseModel):
     title: str
     subject: str
     dueDate: str
-    downloadUrl: str
+    downloadUrl: str = ""
     notes: str = ""
     section: Optional[str] = None
 
@@ -1833,6 +2121,7 @@ class SectionCrReq(BaseModel):
 class ProfileUpdateReq(BaseModel):
     bio: str = ""
     instagram: str = ""
+    hideFromOtherSections: bool = False
 
 
 class PushSubReq(BaseModel):
@@ -1879,37 +2168,170 @@ def _effective_section(user: Dict[str, Any], requested: Optional[str] = None) ->
     return normalize_section(user.get("section") or "I")
 
 
+@app.get("/api/avatar/{prn}")
+def get_student_avatar(prn: str):
+    clean_prn = str(prn or "").strip()
+    if not clean_prn or len(clean_prn) > 40:
+        raise HTTPException(status_code=400, detail="Invalid PRN.")
+    av_db = _read_json(AVATARS_FILE, {})
+    uri = av_db.get(clean_prn, "") if isinstance(av_db, dict) else ""
+
+    # Backward-compatible lazy migration from legacy caches (zero old avatars lost)
+    if not uri or not str(uri).startswith("data:image/"):
+        for legacy_path in (LEADERBOARD_FILE, PORTAL_AUTH_FILE, SYNC_CACHE_FILE):
+            leg = _read_json(legacy_path, {})
+            if isinstance(leg, dict) and clean_prn in leg and isinstance(leg[clean_prn], dict):
+                cand = leg[clean_prn].get("avatarUrl") or (leg[clean_prn].get("profile") or {}).get("avatarUrl") or ""
+                if isinstance(cand, str) and cand.startswith("data:image/") and "svg+xml" not in cand[:32].lower():
+                    uri = cand
+                    _store_avatar(clean_prn, cand)
+                    break
+
+    if not uri or not str(uri).startswith("data:image/"):
+        rec = find_student_record("", clean_prn) or {}
+        lb_e = _read_json(LEADERBOARD_FILE, {}).get(clean_prn, {})
+        disp_name = _resolve_display_name(lb_e.get("name") or rec.get("name"), clean_prn)
+        uri = generate_initials_svg(disp_name, clean_prn)
+
+    try:
+        header, b64_part = uri.split(",", 1)
+        mime = header.split(";")[0].replace("data:", "").strip() or "image/jpeg"
+        raw_bytes = base64.b64decode(b64_part)
+        return Response(
+            content=raw_bytes,
+            media_type=mime,
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
+    except Exception:
+        fallback = generate_initials_svg(clean_prn, clean_prn)
+        raw_bytes = base64.b64decode(fallback.split(",", 1)[1])
+        return Response(
+            content=raw_bytes,
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+
+
 @app.post("/api/portal/login")
-def portal_login(req: LoginReq):
+def portal_login(req: LoginReq, request: Request):
+    xff = request.headers.get("x-forwarded-for", "")
+    client_ip = (xff.split(",")[0].strip() if xff else "") or (request.client.host if request.client else "unknown")
+    _check_login_rate_limit(client_ip)
+
+    _ensure_portal_sessions_loaded()
     u_in = req.username.strip()
     pwd = req.password
 
-    sync_data = sync_student_account(u_in, pwd, 75.0)
-    prn = str(sync_data["profile"].get("prn") or "").strip()
-    name = _resolve_display_name(sync_data["profile"].get("name"), prn, u_in)
-    sync_data["profile"]["name"] = name
-    avatar = sync_data["profile"].get("avatarUrl") or ""
+    # Fast Steady Multi-Device Login:
+    # If this account was previously verified, check PBKDF2 hash locally WITHOUT hitting ERP!
+    # That way logging in on multiple devices never kicks out any existing device or ERP session.
+    cached_auth = _find_cached_auth(u_in)
+    needs_sync = False
+    if cached_auth and _verify_password(pwd, cached_auth.get("salt", ""), cached_auth.get("hash", "")):
+        prn = str(cached_auth.get("prn") or "").strip()
+        if not is_whitelisted(u_in, prn):
+            raise HTTPException(
+                status_code=403,
+                detail="Access is restricted to authorized roll-list students. Ask your CR or Admin to add you.",
+            )
+        role = resolve_role(u_in, prn)
+        if req.portalMode == "cr" and role not in ("cr", "admin"):
+            raise HTTPException(status_code=403, detail="Only an Admin-assigned Class Representative can sign into the CR Portal.")
+        if req.portalMode == "admin" and role != "admin":
+            raise HTTPException(status_code=403, detail="Only the authorized Admin can sign into the Admin Portal.")
 
-    if not is_whitelisted(u_in, prn):
-        raise HTTPException(
-            status_code=403,
-            detail="Access is restricted to authorized roll-list students. Ask your CR or Admin to add you.",
-        )
+        rec = find_student_record(u_in, prn) or {}
+        cr_sec = get_cr_section(u_in, prn)
+        user_sec = cr_sec or resolve_user_section(u_in, prn, cached_auth.get("section", ""))
+        roll_no = str(rec.get("rollNo") or cached_auth.get("rollNo") or "")
+        name = _resolve_display_name(cached_auth.get("name"), prn, u_in)
+        avatar = cached_auth.get("avatarUrl") or generate_initials_svg(name, prn)
 
-    role = resolve_role(u_in, prn)
-    if req.portalMode == "cr" and role not in ("cr", "admin"):
-        raise HTTPException(status_code=403, detail="Only an Admin-assigned Class Representative can sign into the CR Portal.")
-    if req.portalMode == "admin" and role != "admin":
-        raise HTTPException(status_code=403, detail="Only the authorized Admin can sign into the Admin Portal.")
+        cached_sync = _get_sync_cache(prn)
+        if cached_sync:
+            sync_data = json.loads(json.dumps(cached_sync))
+            sync_data.setdefault("profile", {})
+            sync_data["profile"]["name"] = name
+            sync_data["profile"]["section"] = user_sec
+            sync_data["profile"]["rollNo"] = roll_no
+            if avatar:
+                sync_data["profile"]["avatarUrl"] = avatar
+            active_up = _UPSTREAM_SESSIONS_BY_PRN.get(prn)
+            sync_data["syncSessionToken"] = (
+                active_up["token"] if active_up and active_up["expires"] > time.time() else ""
+            )
+        else:
+            sync_data = {
+                "profile": {
+                    "name": name,
+                    "prn": prn,
+                    "course": "B.Tech CSE",
+                    "division": user_sec,
+                    "section": user_sec,
+                    "rollNo": roll_no,
+                    "semester": "-",
+                    "avatarUrl": avatar,
+                },
+                "overall": {
+                    "present": 0,
+                    "absent": 0,
+                    "conducted": 0,
+                    "totalPlanned": 0,
+                    "current_pct": 0.0,
+                    "status": "safe",
+                    "safe_skips": 0,
+                    "need_to_attend": 0,
+                    "marksObtained": 0,
+                    "marksEvaluatedMax": 0,
+                    "marksMax": 0,
+                    "assignmentsTotal": 0,
+                    "assignmentsPending": 0,
+                },
+                "courses": [],
+                "assignments": [],
+                "materials": [],
+                "syncSessionToken": "",
+                "syncedAt": "Not synced yet",
+            }
+        sync_data["needsSync"] = True
+        needs_sync = True
+    else:
+        # First-time login on AshFire (or password changed on ERP): verify once with ERP
+        sync_data = sync_student_account(u_in, pwd, 75.0)
+        prn = str(sync_data["profile"].get("prn") or "").strip()
+        name = _resolve_display_name(sync_data["profile"].get("name"), prn, u_in)
+        sync_data["profile"]["name"] = name
+        avatar = sync_data["profile"].get("avatarUrl") or ""
 
-    rec = find_student_record(u_in, prn) or {}
-    cr_sec = get_cr_section(u_in, prn)
-    user_sec = cr_sec or resolve_user_section(u_in, prn, sync_data["profile"].get("division", ""))
-    roll_no = str(rec.get("rollNo") or "")
+        if not is_whitelisted(u_in, prn):
+            raise HTTPException(
+                status_code=403,
+                detail="Access is restricted to authorized roll-list students. Ask your CR or Admin to add you.",
+            )
 
-    sync_data["profile"]["section"] = user_sec
-    sync_data["profile"]["rollNo"] = roll_no
-    _update_leaderboard_cache(sync_data)
+        role = resolve_role(u_in, prn)
+        if req.portalMode == "cr" and role not in ("cr", "admin"):
+            raise HTTPException(status_code=403, detail="Only an Admin-assigned Class Representative can sign into the CR Portal.")
+        if req.portalMode == "admin" and role != "admin":
+            raise HTTPException(status_code=403, detail="Only the authorized Admin can sign into the Admin Portal.")
+
+        rec = find_student_record(u_in, prn) or {}
+        cr_sec = get_cr_section(u_in, prn)
+        user_sec = cr_sec or resolve_user_section(u_in, prn, sync_data["profile"].get("division", ""))
+        roll_no = str(rec.get("rollNo") or "")
+
+        sync_data["profile"]["section"] = user_sec
+        sync_data["profile"]["rollNo"] = roll_no
+        sync_data["needsSync"] = False
+        _update_leaderboard_cache(sync_data)
+        _save_sync_cache(prn, sync_data)
+        _save_cached_auth(prn, u_in, pwd, name, avatar, user_sec, roll_no)
+        # Keep any other logged-in devices for this PRN synced with the latest verified ERP password
+        fresh_sealed = _seal_secret(pwd)
+        for existing_s in _PORTAL_SESSIONS.values():
+            if str(existing_s.get("prn") or "").strip() == prn:
+                existing_s["password"] = pwd
+                existing_s["credEnc"] = fresh_sealed
 
     tok = secrets.token_urlsafe(36)
     _PORTAL_SESSIONS[tok] = {
@@ -1918,11 +2340,14 @@ def portal_login(req: LoginReq):
         "section": user_sec,
         "loginId": u_in,
         "password": pwd,
+        "credEnc": _seal_secret(pwd),
         "name": name,
         "role": role,
         "avatarUrl": avatar,
+        "createdAt": datetime.now(IST).strftime("%d %b %Y, %I:%M %p"),
         "expires": time.time() + TOKEN_TTL,
     }
+    _persist_portal_sessions()
 
     redirect_map = {"admin": "/admin", "cr": "/cr", "student": "/dashboard"}
     return {
@@ -1930,6 +2355,7 @@ def portal_login(req: LoginReq):
         "role": role,
         "section": user_sec,
         "rollNo": roll_no,
+        "needsSync": needs_sync,
         "redirect": redirect_map.get(req.portalMode, "/dashboard"),
         "syncData": sync_data,
         "subjects": DEFAULT_SUBJECTS,
@@ -1938,14 +2364,82 @@ def portal_login(req: LoginReq):
     }
 
 
-@app.post("/api/portal/sync")
-def portal_resync(user: Dict[str, Any] = Depends(require_user)):
-    sync_data = sync_student_account(user["loginId"], user["password"], 75.0)
+@app.post("/api/portal/logout")
+def portal_logout(authorization: Optional[str] = Header(default=None)):
+    _ensure_portal_sessions_loaded()
+    if authorization and authorization.startswith("Bearer "):
+        tok = authorization.split(" ", 1)[1].strip()
+        if tok in _PORTAL_SESSIONS:
+            _PORTAL_SESSIONS.pop(tok, None)
+            _persist_portal_sessions()
+    return {"ok": True}
+
+
+@app.post("/api/portal/logout-all")
+def portal_logout_all(user: Dict[str, Any] = Depends(require_user)):
+    _ensure_portal_sessions_loaded()
+    my_prn = str(user.get("prn") or "").strip()
+    removed = 0
+    with _DATA_LOCK:
+        for tok in [t for t, s in list(_PORTAL_SESSIONS.items()) if str(s.get("prn") or "").strip() == my_prn]:
+            _PORTAL_SESSIONS.pop(tok, None)
+            removed += 1
+        _persist_portal_sessions()
+    return {"ok": True, "removed": removed}
+
+
+@app.get("/api/portal/cached-sync")
+def portal_cached_sync(user: Dict[str, Any] = Depends(require_user)):
+    """Lightweight cross-device sync pull from Supabase cache without touching ERP."""
+    prn = str(user.get("prn") or "").strip()
+    cached = _get_sync_cache(prn)
+    if not cached:
+        return {"hasCache": False}
+    sync_data = json.loads(json.dumps(cached))
+    sync_data.setdefault("profile", {})
+    sync_data["profile"]["avatarUrl"] = _avatar_ref(prn, sync_data["profile"].get("avatarUrl", ""))
     sync_data["profile"]["section"] = user["section"]
     sync_data["profile"]["rollNo"] = user.get("rollNo", "")
+    active_up = _UPSTREAM_SESSIONS_BY_PRN.get(prn)
+    sync_data["syncSessionToken"] = (
+        active_up["token"] if active_up and active_up["expires"] > time.time() else ""
+    )
+    sync_data["needsSync"] = False
+    return {
+        "hasCache": True,
+        "syncedAtMs": int(sync_data.get("syncedAtMs") or 0),
+        "section": user["section"],
+        "rollNo": user.get("rollNo", ""),
+        "syncData": sync_data,
+        "subjects": DEFAULT_SUBJECTS,
+        "announcements": _filter_by_section(_read_json(ANNOUNCEMENTS_FILE, []), user["section"]),
+        "crAssignments": _filter_by_section(_read_json(CR_ASSIGNMENTS_FILE, []), user["section"]),
+    }
+
+
+@app.post("/api/portal/sync")
+def portal_resync(user: Dict[str, Any] = Depends(require_user)):
+    pwd = _get_session_password(user)
+    if not pwd:
+        raise HTTPException(status_code=401, detail="Please sign in again to refresh ERP sync credentials.")
+    sync_data = sync_student_account(user["loginId"], pwd, 75.0)
+    sync_data["profile"]["section"] = user["section"]
+    sync_data["profile"]["rollNo"] = user.get("rollNo", "")
+    sync_data["needsSync"] = False
     _update_leaderboard_cache(sync_data)
+    _save_sync_cache(user["prn"], sync_data)
+    _save_cached_auth(
+        user["prn"],
+        user["loginId"],
+        pwd,
+        sync_data["profile"].get("name") or user["name"],
+        sync_data["profile"].get("avatarUrl") or user.get("avatarUrl", ""),
+        user["section"],
+        user.get("rollNo", ""),
+    )
     return {
         "ok": True,
+        "needsSync": False,
         "section": user["section"],
         "rollNo": user.get("rollNo", ""),
         "syncData": sync_data,
@@ -2007,6 +2501,7 @@ def portal_leaderboard(
         rec = find_student_record("", prn) or {}
         enriched = {
             **e,
+            "avatarUrl": _avatar_ref(prn, e.get("avatarUrl") or ""),
             "name": _resolve_display_name(e.get("name"), prn),
             "section": e_sec,
             "rollNo": str(rec.get("rollNo") or e.get("rollNo") or ""),
@@ -2034,12 +2529,23 @@ def portal_people(
     section: Optional[str] = Query(default=None),
     user: Dict[str, Any] = Depends(require_user),
 ):
-    eff_sec = _effective_section(user, section)
+    req_sec = (section or "").strip()
+    if req_sec.upper() == "ALL":
+        eff_sec = "ALL"
+    elif req_sec:
+        eff_sec = normalize_section(req_sec)
+    else:
+        eff_sec = normalize_section(user.get("section") or "I")
     wl_data = load_whitelist()
     wl = wl_data.get("students", [])
     lb = _read_json(LEADERBOARD_FILE, {})
     profiles = load_user_profiles()
     _, helper_by_prn = compute_helper_rankings(None if eff_sec == "ALL" else eff_sec)
+
+    section_counts: Dict[str, int] = {}
+    for s_all in wl:
+        sn = normalize_section(s_all.get("section") or "I")
+        section_counts[sn] = section_counts.get(sn, 0) + 1
 
     people_map: Dict[str, Dict[str, Any]] = {}
     for s in wl:
@@ -2057,6 +2563,9 @@ def portal_people(
         role = resolve_role(email, prn)
         name = _resolve_display_name(lb_e.get("name") if not _is_prn_like_name(lb_e.get("name")) else s.get("name"), prn, email)
         bio_title = h_e.get("bioTitle") or ("Admin" if role == "admin" else (f"CR · {s_sec}" if role == "cr" else f"Sec {s_sec}"))
+        hide_other = bool(prof.get("hideFromOtherSections", False))
+        same_sec_or_admin = (user["role"] == "admin") or (s_sec == normalize_section(user.get("section") or "I")) or (prn == str(user.get("prn") or "").strip())
+        show_social = same_sec_or_admin or not hide_other
         people_map[key] = {
             "rollNo": str(s.get("rollNo") or ""),
             "prn": prn or "-",
@@ -2064,13 +2573,13 @@ def portal_people(
             "name": name,
             "role": role,
             "bioTitle": bio_title,
-            "bio": str(prof.get("bio") or "").strip(),
-            "instagram": clean_instagram_handle(str(prof.get("instagram") or "")),
+            "bio": str(prof.get("bio") or "").strip() if show_social else "",
+            "instagram": clean_instagram_handle(str(prof.get("instagram") or "")) if show_social else "",
             "helperCredits": int(h_e.get("credits", 0)),
             "helperRank": h_e.get("rank"),
             "uploadsCount": int(h_e.get("uploadsCount", 0)),
             "synced": bool(lb_e),
-            "avatarUrl": lb_e.get("avatarUrl") or generate_initials_svg(name, prn),
+            "avatarUrl": _avatar_ref(prn, lb_e.get("avatarUrl") or "") if prn else generate_initials_svg(name, ""),
         }
 
     def _roll_sort(item: Dict[str, Any]):
@@ -2081,7 +2590,10 @@ def portal_people(
     people = sorted(people_map.values(), key=_roll_sort)
     return {
         "section": eff_sec,
-        "sections": wl_data.get("sections", []) if user["role"] == "admin" else [user["section"]],
+        "userSection": normalize_section(user.get("section") or "I"),
+        "sections": wl_data.get("sections", []),
+        "sectionCounts": section_counts,
+        "totalAll": len(wl),
         "people": people,
         "total": len(people),
     }
@@ -2094,9 +2606,6 @@ def _build_profile_payload(target_prn: str, viewer: Dict[str, Any]) -> Dict[str,
     sec = normalize_section(rec.get("section") or lb.get("section") or "I")
 
     role = resolve_role(rec.get("email", ""), prn)
-    is_target_admin = (role == "admin") or (prn in ADMIN_PRNS)
-    if viewer["role"] != "admin" and not is_target_admin and sec != normalize_section(viewer["section"]):
-        raise HTTPException(status_code=403, detail="You can only view profiles in your own section.")
 
     bio_title, helper_credits, helper_rank = get_user_bio_title(prn, role, sec)
     custom = get_custom_profile(prn)
@@ -2119,19 +2628,33 @@ def _build_profile_payload(target_prn: str, viewer: Dict[str, Any]) -> Dict[str,
         if str(n.get("uploaderPrn") or "").strip() == prn
     ]
 
+    is_self = prn == str(viewer["prn"]).strip()
+    same_sec_or_admin = is_self or (viewer["role"] == "admin") or (sec == normalize_section(viewer.get("section") or "I"))
+    hide_other = bool(custom.get("hideFromOtherSections", False))
+    show_social = same_sec_or_admin or not hide_other
+    active_sessions_count = 0
+    if is_self:
+        _ensure_portal_sessions_loaded()
+        now_t = time.time()
+        active_sessions_count = sum(
+            1 for s in _PORTAL_SESSIONS.values()
+            if str(s.get("prn") or "").strip() == prn and float(s.get("expires", 0) or 0) > now_t
+        )
     return {
         "prn": prn,
         "rollNo": str(rec.get("rollNo") or ""),
         "section": sec,
         "name": name,
         "role": role,
-        "avatarUrl": avatar,
+        "avatarUrl": _avatar_ref(prn, avatar),
         "bioTitle": bio_title,
         "helperCredits": helper_credits,
         "helperRank": helper_rank,
-        "bio": custom["bio"],
-        "instagram": custom["instagram"],
-        "isSelf": prn == str(viewer["prn"]).strip(),
+        "bio": custom["bio"] if show_social else "",
+        "instagram": custom["instagram"] if show_social else "",
+        "hideFromOtherSections": hide_other if is_self else False,
+        "activeSessionsCount": active_sessions_count,
+        "isSelf": is_self,
         "uploads": user_notes,
         "uploadsCount": len(user_notes),
         "adminContact": _get_primary_admin_contact(),
@@ -2153,13 +2676,15 @@ def update_my_profile(req: ProfileUpdateReq, user: Dict[str, Any] = Depends(requ
     prn = str(user["prn"]).strip()
     bio = " ".join(req.bio.strip().split())[:180]
     insta = clean_instagram_handle(req.instagram)
-    profiles = load_user_profiles()
-    profiles[prn] = {
-        "bio": bio,
-        "instagram": insta,
-        "updatedAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
-    }
-    _write_json(USER_PROFILES_FILE, profiles)
+    with _DATA_LOCK:
+        profiles = load_user_profiles()
+        profiles[prn] = {
+            "bio": bio,
+            "instagram": insta,
+            "hideFromOtherSections": bool(req.hideFromOtherSections),
+            "updatedAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
+        }
+        _write_json(USER_PROFILES_FILE, profiles)
     return {"ok": True, "profile": _build_profile_payload(prn, user)}
 
 
@@ -2208,12 +2733,13 @@ def assignment_files(
     x_session: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
 ):
-    try:
-        session = _get_upstream_session(x_session)
-    except HTTPException:
-        session = _fresh_upstream_from_portal(authorization)
-        if not session:
-            raise HTTPException(status_code=401, detail="Sync session expired. Please click Sync.")
+    _ensure_portal_sessions_loaded()
+    prn_hint = ""
+    if authorization and authorization.startswith("Bearer "):
+        s_info = _PORTAL_SESSIONS.get(authorization.split(" ", 1)[1].strip())
+        if s_info:
+            prn_hint = str(s_info.get("prn") or "")
+    session = _get_upstream_session(x_session, prn_hint)
 
     schema_id = req.schemaId.strip()
     if not re.fullmatch(r"[0-9A-Za-z]{8,64}", schema_id):
@@ -2279,12 +2805,13 @@ def material_files(
     x_session: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
 ):
-    try:
-        session = _get_upstream_session(x_session)
-    except HTTPException:
-        session = _fresh_upstream_from_portal(authorization)
-        if not session:
-            raise HTTPException(status_code=401, detail="Sync session expired. Please click Sync.")
+    _ensure_portal_sessions_loaded()
+    prn_hint = ""
+    if authorization and authorization.startswith("Bearer "):
+        s_info = _PORTAL_SESSIONS.get(authorization.split(" ", 1)[1].strip())
+        if s_info:
+            prn_hint = str(s_info.get("prn") or "")
+    session = _get_upstream_session(x_session, prn_hint)
 
     doc_id = req.documentId.strip()
     if not re.fullmatch(r"[0-9A-Za-z]{8,64}", doc_id):
@@ -2329,12 +2856,13 @@ def assignment_download(
     x_session: Optional[str] = Header(default=None),
     authorization: Optional[str] = Header(default=None),
 ):
-    try:
-        session = _get_upstream_session(x_session)
-    except HTTPException:
-        session = _fresh_upstream_from_portal(authorization)
-        if not session:
-            raise HTTPException(status_code=401, detail="Sync session expired. Please click Sync.")
+    _ensure_portal_sessions_loaded()
+    prn_hint = ""
+    if authorization and authorization.startswith("Bearer "):
+        s_info = _PORTAL_SESSIONS.get(authorization.split(" ", 1)[1].strip())
+        if s_info:
+            prn_hint = str(s_info.get("prn") or "")
+    session = _get_upstream_session(x_session, prn_hint)
 
     candidate_ids = [i for i in dict.fromkeys([doc_id.strip(), alt_id.strip()]) if i]
     candidate_types = list(dict.fromkeys([t for t in (file_type, "TEXT", "UPLOADED", "") if t is not None]))
@@ -2429,7 +2957,7 @@ def list_shared_notes(
             "fileSize": n.get("fileSize") or 0,
             "uploaderPrn": up_prn,
             "uploaderName": n.get("uploaderName") or up_prn,
-            "uploaderAvatar": n.get("uploaderAvatar") or generate_initials_svg(n.get("uploaderName") or up_prn, up_prn),
+            "uploaderAvatar": _avatar_ref(up_prn, n.get("uploaderAvatar") or ""),
             "uploaderBioTitle": h.get("bioTitle") or "Contributor",
             "uploaderCredits": int(h.get("credits", 0)),
             "createdAt": n.get("createdAt") or "",
@@ -2452,27 +2980,34 @@ def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(requir
     raw_b64 = req.dataBase64.strip()
     if "," in raw_b64 and raw_b64.lower().startswith("data:"):
         raw_b64 = raw_b64.split(",", 1)[1]
+    # Fast size check BEFORE base64 decoding to prevent 512MB RAM spikes
+    if len(raw_b64) > 14_500_000:
+        raise HTTPException(status_code=413, detail="File too large (max 10 MB).")
     try:
         file_bytes = base64.b64decode(raw_b64)
     except Exception:
         raise HTTPException(status_code=400, detail="Invalid file data.")
 
-    if len(file_bytes) == 0:
+    file_size = len(file_bytes)
+    if file_size == 0:
         raise HTTPException(status_code=400, detail="File is empty.")
-    if len(file_bytes) > 20 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="File too large (max 20 MB).")
+    if file_size > 10 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="File too large (max 10 MB).")
 
     note_id = uuid.uuid4().hex[:10]
     safe_name = re.sub(r'[\x00-\x1f\\/:*?"<>|]', "_", req.fileName.strip() or "note.pdf")
     stored_name = f"{note_id}_{safe_name}"
     drive_meta: Dict[str, str] = {}
     if _gdrive_enabled():
-        # Upload exclusively to owner's Google Drive (bypass Render disk & Supabase Storage)
+        # Free decoded bytes immediately before sending base64 to Drive bridge
+        del file_bytes
         drive_meta = _gdrive_upload(stored_name, req.mimeType or "application/octet-stream", raw_b64)
     else:
         (UPLOADS_DIR / stored_name).write_bytes(file_bytes)
         _sb_storage_upload(stored_name, file_bytes, req.mimeType or "application/octet-stream")
+        del file_bytes
 
+    up_prn = str(user["prn"]).strip()
     item = {
         "id": note_id,
         "section": normalize_section(user["section"]),
@@ -2486,16 +3021,17 @@ def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(requir
         "driveDownloadUrl": drive_meta.get("driveDownloadUrl", ""),
         "driveViewUrl": drive_meta.get("driveViewUrl", ""),
         "mimeType": req.mimeType or "application/octet-stream",
-        "fileSize": len(file_bytes),
-        "uploaderPrn": str(user["prn"]).strip(),
+        "fileSize": file_size,
+        "uploaderPrn": up_prn,
         "uploaderName": user["name"],
-        "uploaderAvatar": user.get("avatarUrl") or "",
+        "uploaderAvatar": _avatar_ref(up_prn, user.get("avatarUrl") or ""),
         "createdAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
         "downloads": [],
     }
-    notes = _read_json(SHARED_NOTES_FILE, [])
-    notes.insert(0, item)
-    _write_json(SHARED_NOTES_FILE, notes)
+    with _DATA_LOCK:
+        notes = _read_json(SHARED_NOTES_FILE, [])
+        notes.insert(0, item)
+        _write_json(SHARED_NOTES_FILE, notes)
     return {"ok": True, "id": note_id}
 
 
@@ -2525,19 +3061,24 @@ def download_shared_note(
     def _award_credit():
         nonlocal awarded
         if my_prn and up_prn:
-            dls = target.setdefault("downloads", [])
-            if not any(str(d.get("prn") or "").strip() == my_prn for d in dls):
-                dls.append({
-                    "prn": my_prn,
-                    "name": user["name"],
-                    "downloadedAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
-                })
-                _write_json(SHARED_NOTES_FILE, notes)
+            with _DATA_LOCK:
+                fresh_notes = _read_json(SHARED_NOTES_FILE, [])
+                fresh_target = next((n for n in fresh_notes if n.get("id") == note_id), None)
+                if not fresh_target:
+                    return
+                dls = fresh_target.setdefault("downloads", [])
+                if not any(str(d.get("prn") or "").strip() == my_prn for d in dls):
+                    dls.append({
+                        "prn": my_prn,
+                        "name": user["name"],
+                        "downloadedAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
+                    })
+                    _write_json(SHARED_NOTES_FILE, fresh_notes)
 
-                credits_db = _read_json(HELPER_CREDITS_FILE, {})
-                credits_db[up_prn] = int(credits_db.get(up_prn, 0) or 0) + 5
-                _write_json(HELPER_CREDITS_FILE, credits_db)
-                awarded = True
+                    credits_db = _read_json(HELPER_CREDITS_FILE, {})
+                    credits_db[up_prn] = int(credits_db.get(up_prn, 0) or 0) + 5
+                    _write_json(HELPER_CREDITS_FILE, credits_db)
+                    awarded = True
 
     if drive_url:
         _award_credit()
@@ -2627,6 +3168,28 @@ def create_announcement(req: AnnouncementReq, user: Dict[str, Any] = Depends(req
         ev_iso = now_ist.strftime("%Y-%m-%d")
         ev_label = now_ist.strftime("%d %b %Y")
 
+    raw_dl = (req.deadline or "").strip()
+    dl_label = ""
+    dl_ts = None
+    dl_iso = ""
+    if raw_dl:
+        dt_dl = None
+        for fmt in ("%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+            try:
+                parsed = datetime.strptime(raw_dl[:19], fmt)
+                if fmt == "%Y-%m-%d":
+                    parsed = parsed.replace(hour=23, minute=59, second=59)
+                dt_dl = parsed.replace(tzinfo=IST)
+                break
+            except ValueError:
+                continue
+        if not dt_dl:
+            dt_dl = _parse_date_text(raw_dl)
+        if dt_dl:
+            dl_label = dt_dl.strftime("%d %b %Y, %I:%M %p")
+            dl_ts = int(dt_dl.timestamp() * 1000)
+            dl_iso = dt_dl.isoformat()
+
     item = {
         "id": uuid.uuid4().hex[:8],
         "section": target_sec,
@@ -2635,6 +3198,9 @@ def create_announcement(req: AnnouncementReq, user: Dict[str, Any] = Depends(req
         "priority": req.priority,
         "eventDate": ev_label,
         "eventDateIso": ev_iso,
+        "deadlineDate": dl_label,
+        "deadlineTs": dl_ts,
+        "deadlineIso": dl_iso,
         "author": user["name"],
         "role": user["role"].upper(),
         "createdAt": now_ist.strftime("%d %b %Y, %I:%M %p"),
@@ -2883,6 +3449,7 @@ def admin_reset_all_credits(user: Dict[str, Any] = Depends(require_admin)):
 # --- REAL-TIME NOTIFICATIONS (SSE + WEB PUSH) & ANDROID WIDGET ROUTES ---
 @app.get("/api/portal/events")
 async def portal_events_stream(token: str = Query(...)):
+    _ensure_portal_sessions_loaded()
     sess = _PORTAL_SESSIONS.get(token.strip())
     if not sess or sess["expires"] < time.time():
         raise HTTPException(status_code=401, detail="Invalid or expired session token.")
@@ -3292,9 +3859,11 @@ def _start_ngrok_watchdog(port: int, ngrok_token: str, static_domain: str):
 if __name__ == "__main__":
     load_whitelist()
     port = int(os.getenv("PORT", "8000"))
-    NGROK_TOKEN = os.getenv("NGROK_TOKEN") or CFG.get("ngrok_token", "3M9mozyCqJrwlvnmeLdQSqAapdi_3FVNbASRryHps2pA1Bi2n")
-    STATIC_DOMAIN = os.getenv("NGROK_DOMAIN") or CFG.get("static_domain", "clapper-sierra-audio.ngrok-free.dev")
-    _start_ngrok_watchdog(port, NGROK_TOKEN, STATIC_DOMAIN)
+    if not os.getenv("RENDER"):
+        NGROK_TOKEN = (os.getenv("NGROK_TOKEN") or CFG.get("ngrok_token") or "").strip()
+        STATIC_DOMAIN = (os.getenv("NGROK_DOMAIN") or CFG.get("static_domain") or "").strip()
+        if NGROK_TOKEN and STATIC_DOMAIN:
+            _start_ngrok_watchdog(port, NGROK_TOKEN, STATIC_DOMAIN)
     uvicorn.run(
         app,
         host="0.0.0.0",

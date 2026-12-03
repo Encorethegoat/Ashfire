@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#121216">
+<meta name="theme-color" content="#070709">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Directory — AshFire</title>
 <link rel="icon" type="image/png" href="/favicon.png">
@@ -19,55 +19,115 @@
       <div class="topbar-brand">
         <a href="/dashboard"><img src="/logo.png" alt="AshFire" class="brand-logo"></a>
         <div>
-          <h2 id="secTitle">My Section</h2>
-          <div class="mono" style="font-size:11.5px;color:var(--muted);font-weight:700;">Students enrolled in your section.</div>
+          <h2 id="secTitle">Directory</h2>
+          <div id="secSub" class="mono" style="font-size:11.5px;color:var(--muted);font-weight:700;">Browse students section-wise across all classes.</div>
         </div>
       </div>
       <div class="topbar-actions">
         <a href="/profile" class="btn btn-yellow btn-sm">Profile</a>
-        <a href="/dashboard" class="btn btn-ghost btn-sm">Overview</a>
+        <a href="/dashboard" class="btn btn-ghost btn-sm">Home</a>
       </div>
     </div>
 
+    <!-- Quick Mode Subrow (My Section vs All Classes) -->
+    <div class="subrow-bar" id="dirModeBar">
+      <button type="button" class="subrow-btn active" id="btnMySec" onclick="selectSection(userSection)">
+        My Section <span class="subrow-pill" id="cntMySec">0</span>
+      </button>
+      <button type="button" class="subrow-btn" id="btnAllSec" onclick="selectSection('ALL')">
+        All Classes <span class="subrow-pill" id="cntAllSec">0</span>
+      </button>
+    </div>
+
+    <!-- Search + Section Picker -->
     <div class="bento-card filter-bar" style="margin-bottom:16px;">
       <input id="qPeople" placeholder="Search name, PRN, roll number, or handle" oninput="renderPeople()">
-      <select id="adminSecSel" onchange="loadPeople()" style="display:none;max-width:210px;"></select>
+      <select id="secSel" onchange="selectSection(this.value)" style="max-width:240px;"></select>
       <span id="peopleCount" class="tag pink" style="margin-left:auto;">0 students</span>
     </div>
 
-    <div id="peopleGrid" class="cards-grid"></div>
+    <div id="peopleContainer"></div>
   </div>
 
 <script>
   const state = Portal.requireAuth();
   const myPrn = state?.syncData?.profile?.prn || "";
-  const isAdmin = Portal.getRole() === "admin";
+  let userSection = Portal.getSection() || "I";
+  let currentSection = userSection;
   let allPeople = [];
-  let sectionsLoaded = false;
+  let allSections = [];
+  let sectionCounts = {};
+  let sectionsInitialized = false;
 
   if (state) {
     Portal.mountMobileDock("people");
-    loadPeople();
+    loadPeople(userSection);
   }
 
-  async function loadPeople() {
+  function selectSection(sec) {
+    if (!sec) return;
+    currentSection = sec;
+    const sel = document.getElementById("secSel");
+    if (sel && sel.value !== sec) sel.value = sec;
+    document.getElementById("btnMySec").classList.toggle("active", sec === userSection);
+    document.getElementById("btnAllSec").classList.toggle("active", sec === "ALL");
+    loadPeople(sec);
+  }
+
+  async function loadPeople(sec) {
     try {
-      const sel = document.getElementById("adminSecSel");
-      const qs = isAdmin && sel.value ? `?section=${encodeURIComponent(sel.value)}` : "";
+      const qs = sec ? `?section=${encodeURIComponent(sec)}` : "";
       const res = await Portal.api("/api/portal/people" + qs);
       allPeople = res.people || [];
-      document.getElementById("secTitle").textContent = res.section === "ALL" ? "All Sections" : `Section ${res.section}`;
-      if (isAdmin && !sectionsLoaded && (res.sections || []).length > 1) {
-        sel.style.display = "block";
-        sel.innerHTML = `<option value="${Portal.escapeHtml(res.section)}">Section ${Portal.escapeHtml(res.section)}</option>` +
-          `<option value="ALL">All Sections</option>` +
-          res.sections.filter(s => s !== res.section).map(s => `<option value="${Portal.escapeHtml(s)}">Section ${Portal.escapeHtml(s)}</option>`).join("");
-        sectionsLoaded = true;
+      userSection = res.userSection || userSection;
+      currentSection = res.section || userSection;
+      allSections = res.sections || [];
+      sectionCounts = res.sectionCounts || {};
+
+      document.getElementById("secTitle").textContent = currentSection === "ALL" ? "All Classes Directory" : `Section ${currentSection}`;
+      document.getElementById("cntMySec").textContent = sectionCounts[userSection] || 0;
+      document.getElementById("cntAllSec").textContent = res.totalAll || allPeople.length;
+      document.getElementById("btnMySec").classList.toggle("active", currentSection === userSection);
+      document.getElementById("btnAllSec").classList.toggle("active", currentSection === "ALL");
+
+      if (!sectionsInitialized && allSections.length) {
+        const sel = document.getElementById("secSel");
+        const ordered = [userSection, ...allSections.filter(s => s !== userSection)];
+        sel.innerHTML =
+          ordered.map(s => `<option value="${Portal.escapeHtml(s)}">${s === userSection ? 'My Section · ' : ''}Section ${Portal.escapeHtml(s)} (${sectionCounts[s] || 0})</option>`).join("") +
+          `<option value="ALL">All Classes — Section-Wise (${res.totalAll || 0})</option>`;
+        sel.value = currentSection;
+        sectionsInitialized = true;
       }
       renderPeople();
     } catch (e) {
-      document.getElementById("peopleGrid").innerHTML = `<div class="bento-card" style="color:var(--pink);font-weight:700;">${Portal.escapeHtml(e.message || "Could not load directory.")}</div>`;
+      document.getElementById("peopleContainer").innerHTML = `<div class="bento-card" style="color:var(--pink);font-weight:700;">${Portal.escapeHtml(e.message || "Could not load directory.")}</div>`;
     }
+  }
+
+  function renderPersonCard(p, showSecBadge) {
+    const isMe = p.prn === myPrn;
+    const isTop = p.helperRank === 1;
+    return `
+      <div class="bento-card ${isTop ? 'card-yellow' : ''}" onclick="window.location.href='/profile?prn=${encodeURIComponent(p.prn)}'" style="cursor:pointer;display:flex;align-items:flex-start;gap:12px;">
+        <img src="${p.avatarUrl}" style="width:52px;height:52px;border-radius:14px;border:2px solid var(--border);object-fit:cover;flex-shrink:0;">
+        <div style="min-width:0;flex:1;">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <strong style="font-size:14.5px;word-break:break-word;">${Portal.escapeHtml(p.name)}</strong>
+            ${isMe ? '<span class="tag cyan">YOU</span>' : ''}
+            ${showSecBadge ? `<span class="tag neutral" style="font-size:9.5px;padding:2px 6px;">SEC ${Portal.escapeHtml(p.section)}</span>` : ''}
+          </div>
+          <div class="mono" style="font-size:11.5px;color:var(--muted);font-weight:800;margin-top:3px;">
+            ${p.rollNo ? 'Roll #' + Portal.escapeHtml(p.rollNo) + ' · ' : ''}PRN ${Portal.escapeHtml(p.prn)}
+          </div>
+          ${p.bio ? `<div style="font-size:12px;margin-top:5px;line-height:1.35;color:var(--text);font-weight:600;">${Portal.escapeHtml(p.bio)}</div>` : ''}
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:7px;">
+            ${Portal.bioBadgeHtml(p.bioTitle)}
+            ${p.helperCredits > 0 ? `<span class="tag orange">${p.helperCredits} pts</span>` : ''}
+            ${Portal.instaBadgeHtml(p.instagram)}
+          </div>
+        </div>
+      </div>`;
   }
 
   function renderPeople() {
@@ -77,37 +137,62 @@
       (p.rollNo || "").toLowerCase().includes(q) ||
       (p.name || "").toLowerCase().includes(q) ||
       (p.prn || "").toLowerCase().includes(q) ||
+      (p.section || "").toLowerCase().includes(q) ||
       (p.bioTitle || "").toLowerCase().includes(q) ||
       (p.bio || "").toLowerCase().includes(q) ||
       (p.instagram || "").toLowerCase().includes(q)
     );
     document.getElementById("peopleCount").textContent = `${list.length} students`;
 
-    document.getElementById("peopleGrid").innerHTML = list.length
-      ? list.map(p => {
-          const isMe = p.prn === myPrn;
-          const isTop = p.helperRank === 1;
-          return `
-            <div class="bento-card ${isTop ? 'card-yellow' : ''}" onclick="window.location.href='/profile?prn=${encodeURIComponent(p.prn)}'" style="cursor:pointer;display:flex;align-items:flex-start;gap:12px;">
-              <img src="${p.avatarUrl}" style="width:52px;height:52px;border-radius:14px;border:2px solid var(--border);object-fit:cover;flex-shrink:0;">
-              <div style="min-width:0;flex:1;">
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                  <strong style="font-size:14.5px;word-break:break-word;">${Portal.escapeHtml(p.name)}</strong>
-                  ${isMe ? '<span class="tag cyan">YOU</span>' : ''}
-                </div>
-                <div class="mono" style="font-size:11.5px;color:var(--muted);font-weight:800;margin-top:3px;">
-                  ${p.rollNo ? 'Roll #' + Portal.escapeHtml(p.rollNo) + ' · ' : ''}PRN ${Portal.escapeHtml(p.prn)}
-                </div>
-                ${p.bio ? `<div style="font-size:12px;margin-top:5px;line-height:1.35;color:var(--text);font-weight:600;">${Portal.escapeHtml(p.bio)}</div>` : ''}
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:7px;">
-                  ${Portal.bioBadgeHtml(p.bioTitle)}
-                  ${p.helperCredits > 0 ? `<span class="tag orange">${p.helperCredits} pts</span>` : ''}
-                  ${Portal.instaBadgeHtml(p.instagram)}
-                </div>
+    const container = document.getElementById("peopleContainer");
+    if (!list.length) {
+      container.innerHTML = `<div class="bento-card" style="color:var(--muted);">No students match your search.</div>`;
+      return;
+    }
+
+    // Section-wise collapsible grouping when viewing ALL classes
+    if (currentSection === "ALL") {
+      const groups = new Map();
+      list.forEach(p => {
+        const sec = p.section || "I";
+        if (!groups.has(sec)) groups.set(sec, []);
+        groups.get(sec).push(p);
+      });
+      const orderedSecs = Array.from(groups.keys()).sort((a, b) => {
+        if (a === userSection) return -1;
+        if (b === userSection) return 1;
+        return a.localeCompare(b);
+      });
+      container.innerHTML = `<div style="display:grid;gap:12px;">` + orderedSecs.map((sec, idx) => {
+        const members = groups.get(sec);
+        const autoOpen = Boolean(q) || sec === userSection || orderedSecs.length === 1;
+        return `
+          <div>
+            <div class="subject-group-header" onclick="toggleDirSection('dirSec-${idx}', this)">
+              <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                <span class="tag ${sec === userSection ? 'cyan' : 'yellow'}">SEC ${Portal.escapeHtml(sec)}</span>
+                <strong style="font-size:14px;">${sec === userSection ? 'Your Section' : 'Section ' + Portal.escapeHtml(sec)}</strong>
               </div>
-            </div>`;
-        }).join("")
-      : `<div class="bento-card" style="color:var(--muted);">No students match your search.</div>`;
+              <span class="mono" style="font-size:11px;font-weight:800;color:var(--muted);white-space:nowrap;">${members.length} students ${autoOpen ? '▾' : '▸'}</span>
+            </div>
+            <div id="dirSec-${idx}" class="cards-grid" style="display:${autoOpen ? 'grid' : 'none'};margin-top:10px;">
+              ${members.map(p => renderPersonCard(p, false)).join("")}
+            </div>
+          </div>`;
+      }).join("") + `</div>`;
+      return;
+    }
+
+    container.innerHTML = `<div class="cards-grid">${list.map(p => renderPersonCard(p, false)).join("")}</div>`;
+  }
+
+  function toggleDirSection(id, hdr) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const isOpen = el.style.display !== "none";
+    el.style.display = isOpen ? "none" : "grid";
+    const span = hdr.querySelector("span.mono");
+    if (span) span.textContent = span.textContent.replace(/[▸▾]/, isOpen ? "▸" : "▾");
   }
 </script>
 </body>

@@ -77,10 +77,17 @@
             </div>
             <div class="item-row">
               <div class="item-main">
-                <strong style="font-size:13px;">Account Session</strong>
-                <div class="mono" style="font-size:11px;color:var(--muted);">Sign out of AshFire on this device</div>
+                <strong style="font-size:13px;">This Device</strong>
+                <div id="activeSessLine" class="mono" style="font-size:11px;color:var(--muted);">Sign out of AshFire on this device</div>
               </div>
               <button type="button" class="btn btn-danger btn-sm" onclick="Portal.logout()">Sign Out</button>
+            </div>
+            <div class="item-row">
+              <div class="item-main">
+                <strong style="font-size:13px;">All Devices</strong>
+                <div class="mono" style="font-size:11px;color:var(--muted);">Revoke forgotten lab PC or old phone sessions</div>
+              </div>
+              <button type="button" class="btn btn-danger btn-sm" onclick="Portal.logoutAllDevices(this)">Sign Out All</button>
             </div>
           </div>
         </div>
@@ -110,6 +117,10 @@
               <label class="mono" style="font-size:11px;font-weight:800;display:block;margin-bottom:4px;">INSTAGRAM USERNAME OR LINK</label>
               <input id="instaInput" type="text" placeholder="Username or profile URL">
             </div>
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12px;font-weight:700;">
+              <input id="hideOtherSecInput" type="checkbox" style="width:16px;height:16px;accent-color:var(--yellow);">
+              <span>Hide my bio &amp; Instagram from students in other sections</span>
+            </label>
             <button id="saveBtn" type="submit" class="btn btn-mint">Save Changes</button>
           </form>
           <div id="saveMsg" class="mono" style="display:none;margin-top:8px;font-size:12px;font-weight:800;"></div>
@@ -247,6 +258,12 @@
       document.getElementById("widgetSection").style.display = "block";
       document.getElementById("bioInput").value = p.bio || "";
       document.getElementById("instaInput").value = p.instagram || "";
+      const hideCb = document.getElementById("hideOtherSecInput");
+      if (hideCb) hideCb.checked = Boolean(p.hideFromOtherSections);
+      const sessLine = document.getElementById("activeSessLine");
+      if (sessLine && p.activeSessionsCount > 0) {
+        sessLine.textContent = `${p.activeSessionsCount} active device${p.activeSessionsCount === 1 ? "" : "s"} signed in`;
+      }
       if (Portal.getRole() === "cr" || Portal.getRole() === "admin") {
         document.getElementById("crPrefRow").style.display = "flex";
       }
@@ -321,7 +338,8 @@
         method: "POST",
         body: {
           bio: document.getElementById("bioInput").value,
-          instagram: document.getElementById("instaInput").value
+          instagram: document.getElementById("instaInput").value,
+          hideFromOtherSections: Boolean(document.getElementById("hideOtherSecInput")?.checked)
         }
       });
       renderProfile(res.profile);

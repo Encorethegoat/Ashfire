@@ -3,3 +3,6 @@ uvicorn
 requests
 openpyxl
 pydantic
+pywebpush
+py-vapid
+cryptography

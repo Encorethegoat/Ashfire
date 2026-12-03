@@ -44,7 +44,7 @@
         <input id="nFile" type="file" required style="padding:8px;">
         <input id="nDesc" placeholder="Description (optional)" style="grid-column:1 / -1;">
         <div style="grid-column:1 / -1;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-          <span class="mono" style="font-size:11px;font-weight:800;">Maximum file size: 20 MB</span>
+          <span class="mono" style="font-size:11px;font-weight:800;">Maximum file size: 10 MB</span>
           <button id="uploadBtn" type="submit" class="btn btn-mint">Upload File</button>
         </div>
       </form>
@@ -188,7 +188,7 @@
     const fileInput = document.getElementById("nFile");
     const file = fileInput.files[0];
     if (!file) return alert("Select a file to upload.");
-    if (file.size > 20 * 1024 * 1024) return alert("File exceeds the 20 MB limit.");
+    if (file.size > 10 * 1024 * 1024) return alert("File exceeds the 10 MB limit.");
 
     const btn = document.getElementById("uploadBtn");
     btn.disabled = true;

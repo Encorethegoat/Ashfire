@@ -2,11 +2,24 @@
 config.json
 .env
 
-# Student data, PII & runtime caches
+# Student data, PII & runtime caches (persisted in Supabase)
 section_i_whitelist.json
 leaderboard_cache.json
 cr_announcements.json
 cr_assignments.json
+shared_notes.json
+helper_credits.json
+user_profiles.json
+section_crs.json
+push_subscriptions.json
+vapid_keys.json
+widget_tokens.json
+sync_snapshots.json
+portal_sessions.json
+portal_auth.json
+sync_cache.json
+avatars.json
+uploads/
 *.xlsx
 
 # Python
