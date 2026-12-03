@@ -170,6 +170,9 @@
     try {
       const feed = await Portal.api("/api/portal/feed");
       if (feed.user) {
+        if (feed.user.avatarUrl) {
+          document.getElementById("pfp").src = feed.user.avatarUrl;
+        }
         if (feed.user.name) {
           document.getElementById("studentName").textContent = String(feed.user.name).toUpperCase();
         }

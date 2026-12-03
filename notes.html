@@ -210,10 +210,10 @@
                 ${n.isOwner || (n.downloaders && n.downloaders.length)
                   ? `<button class="btn btn-cyan btn-sm" onclick="toggleDownloaders(${idx})">Downloads (${n.downloadCount})</button>`
                   : `<span class="tag safe">${n.downloadCount} downloads</span>`}
-                <button class="btn btn-mint btn-sm" onclick="downloadNote('${n.id}', '${Portal.escapeHtml(n.fileName)}', this)">
+                <button class="btn btn-mint btn-sm" data-id="${Portal.escapeHtml(n.id)}" data-name="${Portal.escapeHtml(n.fileName)}" onclick="downloadNoteFromBtn(this)">
                   Download
                 </button>
-                ${n.canDelete ? `<button class="btn btn-danger btn-sm" onclick="deleteNote('${n.id}')">Delete</button>` : ""}
+                ${n.canDelete ? `<button class="btn btn-danger btn-sm" data-id="${Portal.escapeHtml(n.id)}" onclick="deleteNote(this.dataset.id)">Delete</button>` : ""}
               </div>
               ${dlListHtml}
             </div>`;
@@ -269,6 +269,8 @@
       btn.textContent = "Upload File";
     }
   }
+
+  function downloadNoteFromBtn(btn) { return downloadNote(btn.dataset.id, btn.dataset.name, btn); }
 
   async function downloadNote(id, fileName, btn) {
     const prev = btn.textContent;

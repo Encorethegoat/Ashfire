@@ -284,10 +284,13 @@
       ? uploads.map(n => `
           <div class="item-row">
             <div class="item-main">
-              <strong style="font-size:13px;">${Portal.escapeHtml(n.title)}</strong>
-              <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(n.subject)} · ${n.downloadCount || 0} downloads</div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong style="font-size:13px;">${Portal.escapeHtml(n.title)}</strong>
+                <span class="tag neutral" style="font-size:9.5px;padding:2px 6px;">${Portal.escapeHtml(n.category || "Notes")}</span>
+              </div>
+              <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(n.subject)} · ${Portal.escapeHtml(n.fileName || "file")} · ${n.downloadCount || 0} downloads</div>
             </div>
-            <a href="/notes" class="tag yellow">View</a>
+            <button type="button" class="btn btn-mint btn-sm" data-id="${Portal.escapeHtml(n.id)}" data-name="${Portal.escapeHtml(n.fileName || "note")}" onclick="downloadProfileNoteFromBtn(this)">Download</button>
           </div>`).join("")
       : `<div class="mono" style="font-size:12px;color:var(--muted);">No notes uploaded yet.</div>`;
   }
@@ -350,6 +353,43 @@
     } finally {
       btn.disabled = false;
       btn.textContent = "Save Changes";
+    }
+  }
+
+  function downloadProfileNoteFromBtn(btn) { return downloadProfileNote(btn.dataset.id, btn.dataset.name, btn); }
+
+  async function downloadProfileNote(id, fileName, btn) {
+    const prev = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "...";
+    try {
+      const r = await fetch(`/api/notes/download/${encodeURIComponent(id)}?mode=link`, {
+        headers: { "Authorization": `Bearer ${Portal.getToken()}` }
+      });
+      if (!r.ok) {
+        const err = await r.json().catch(() => ({}));
+        throw new Error(err.detail || "Download failed.");
+      }
+      const ctype = (r.headers.get("Content-Type") || "").toLowerCase();
+      if (ctype.includes("application/json")) {
+        const data = await r.json();
+        if (data.driveUrl) window.open(data.driveUrl, "_blank", "noopener");
+        if (data.awarded) loadProfile();
+      } else {
+        const awarded = r.headers.get("X-Helper-Credit-Awarded") === "5";
+        const blob = await r.blob();
+        const a = document.createElement("a");
+        a.href = URL.createObjectURL(blob);
+        a.download = fileName || "note";
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+        if (awarded) loadProfile();
+      }
+    } catch (ex) {
+      alert(ex.message);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = prev;
     }
   }
 </script>

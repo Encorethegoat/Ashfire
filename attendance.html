@@ -154,7 +154,7 @@
     const pendingCount = asgnList.filter(x => x.isPending && !Portal.isDeadlineOverdue(x)).length;
 
     return `
-      <div class="bento-card subject-card" onclick="openSubjectDetail('${Portal.escapeHtml(c.subjectCode)}')">
+      <div class="bento-card subject-card" data-code="${Portal.escapeHtml(c.subjectCode)}" onclick="openSubjectDetail(this.dataset.code)">
         <div>
           <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
             <span class="tag ${safe ? 'safe' : 'urgent'}">${Portal.escapeHtml(c.subjectCode)}</span>
@@ -226,7 +226,7 @@
             <strong style="font-size:14px;">${Portal.escapeHtml(m.docName)}</strong>
             <div class="mono" style="font-size:11px;color:var(--muted);margin-top:3px;">${Portal.escapeHtml(m.subjectCode)}${m.shareAt ? " · Shared " + Portal.escapeHtml(m.shareAt) : ""}</div>
           </div>
-          <button class="btn btn-yellow btn-sm" onclick="toggleMaterialFiles('${Portal.escapeHtml(m.documentId)}', '${uid}', this)">Files</button>
+          <button class="btn btn-yellow btn-sm" data-doc-id="${Portal.escapeHtml(m.documentId)}" data-uid="${Portal.escapeHtml(uid)}" onclick="toggleMaterialFiles(this.dataset.docId, this.dataset.uid, this)">Files</button>
         </div>
         <div id="${uid}" style="display:none;margin-top:12px;padding-top:12px;border-top:2px dashed var(--border);"></div>
       </div>`;
@@ -475,7 +475,7 @@
           ${list.length ? list.map(f => `
             <div class="item-row" style="margin-bottom:6px;">
               <div class="item-main mono" style="font-size:11.5px;font-weight:700;">${Portal.escapeHtml(f.fileName)}</div>
-              <button class="btn btn-sm" onclick="downloadSingleFile('${Portal.escapeHtml(f.documentId)}', '${Portal.escapeHtml(f.fileType)}', '${Portal.escapeHtml(f.fileName)}', '${Portal.escapeHtml(f.altId || '')}', this)">Download</button>
+              <button class="btn btn-sm" data-doc-id="${Portal.escapeHtml(f.documentId)}" data-file-type="${Portal.escapeHtml(f.fileType)}" data-file-name="${Portal.escapeHtml(f.fileName)}" data-alt-id="${Portal.escapeHtml(f.altId || '')}" onclick="downloadSingleFile(this.dataset.docId, this.dataset.fileType, this.dataset.fileName, this.dataset.altId, this)">Download</button>
             </div>`).join("") : `<div class="mono" style="font-size:11px;color:var(--muted);">${emptyText}</div>`}
         </div>`;
       box.innerHTML =
@@ -510,7 +510,7 @@
         ? files.map(f => `
             <div class="item-row" style="margin-bottom:6px;">
               <div class="item-main mono" style="font-size:11.5px;font-weight:700;">${Portal.escapeHtml(f.fileName)}</div>
-              <button class="btn btn-mint btn-sm" onclick="downloadSingleFile('${Portal.escapeHtml(f.documentId)}', 'TEXT', '${Portal.escapeHtml(f.fileName)}', '', this)">Download</button>
+              <button class="btn btn-mint btn-sm" data-doc-id="${Portal.escapeHtml(f.documentId)}" data-file-name="${Portal.escapeHtml(f.fileName)}" onclick="downloadSingleFile(this.dataset.docId, 'TEXT', this.dataset.fileName, '', this)">Download</button>
             </div>`).join("")
         : `<div class="mono" style="font-size:11px;color:var(--muted);">No downloadable attachments in this item.</div>`;
       box.dataset.loaded = "1";

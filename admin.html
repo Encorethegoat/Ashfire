@@ -258,7 +258,7 @@
                 </div>
                 <div class="mono" style="font-size:11px;color:var(--muted);margin-top:3px;">PRN ${Portal.escapeHtml(c.prn || '-')}</div>
               </div>
-              <button class="btn btn-danger btn-sm" onclick="revokeCr('${Portal.escapeHtml(sec)}', '${Portal.escapeHtml(key)}')">Revoke</button>
+              <button class="btn btn-danger btn-sm" data-sec="${Portal.escapeHtml(sec)}" data-key="${Portal.escapeHtml(key)}" onclick="revokeCr(this.dataset.sec, this.dataset.key)">Revoke</button>
             </div>`;
         }).join("")).join("")
       : `<div class="mono" style="font-size:12px;font-weight:700;">No section CRs assigned yet.</div>`;
@@ -278,7 +278,7 @@
               </div>
               <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;">PRN ${Portal.escapeHtml(h.prn)} · ${h.uploadsCount || 0} uploads · ${h.uniqueDownloads || 0} downloads</div>
             </div>
-            <button class="btn btn-danger btn-sm" onclick="resetCredits('${Portal.escapeHtml(h.prn)}', '${Portal.escapeHtml(h.name || h.prn)}')">Reset</button>
+            <button class="btn btn-danger btn-sm" data-prn="${Portal.escapeHtml(h.prn)}" data-name="${Portal.escapeHtml(h.name || h.prn)}" onclick="resetCredits(this.dataset.prn, this.dataset.name)">Reset</button>
           </div>`).join("")
       : `<div class="mono" style="font-size:12px;font-weight:700;">No students currently have Helper Credits.</div>`;
   }
@@ -315,9 +315,9 @@
             </div>
           </div>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            ${!s.isCr ? `<button class="btn btn-yellow btn-sm" onclick="quickMakeCr('${Portal.escapeHtml(s.section)}', '${Portal.escapeHtml(s.prn || '')}', '${Portal.escapeHtml(s.email || '')}', '${Portal.escapeHtml(s.name || '')}')">Make CR</button>` : ''}
-            ${s.prn && cr > 0 ? `<button class="btn btn-orange btn-sm" onclick="resetCredits('${Portal.escapeHtml(s.prn)}', '${Portal.escapeHtml(s.name || s.prn)}')">Reset Credits</button>` : ''}
-            <button class="btn btn-danger btn-sm" onclick="removeWl('${Portal.escapeHtml(key)}')">Remove</button>
+            ${!s.isCr ? `<button class="btn btn-yellow btn-sm" data-sec="${Portal.escapeHtml(s.section)}" data-prn="${Portal.escapeHtml(s.prn || '')}" data-email="${Portal.escapeHtml(s.email || '')}" data-name="${Portal.escapeHtml(s.name || '')}" onclick="quickMakeCr(this.dataset.sec, this.dataset.prn, this.dataset.email, this.dataset.name)">Make CR</button>` : ''}
+            ${s.prn && cr > 0 ? `<button class="btn btn-orange btn-sm" data-prn="${Portal.escapeHtml(s.prn)}" data-name="${Portal.escapeHtml(s.name || s.prn)}" onclick="resetCredits(this.dataset.prn, this.dataset.name)">Reset Credits</button>` : ''}
+            <button class="btn btn-danger btn-sm" data-key="${Portal.escapeHtml(key)}" onclick="removeWl(this.dataset.key)">Remove</button>
           </div>
         </div>`;
     }).join("") || `<div class="mono" style="font-size:12px;color:var(--muted);">No matching students.</div>`;
@@ -412,7 +412,7 @@
               </div>
               <div style="font-size:11.5px;color:var(--muted);margin-top:3px;">${Portal.escapeHtml(a.message)}</div>
             </div>
-            <button class="btn btn-danger btn-sm" onclick="delAdminAnn('${Portal.escapeHtml(a.id)}')">Delete</button>
+            <button class="btn btn-danger btn-sm" data-id="${Portal.escapeHtml(a.id)}" onclick="delAdminAnn(this.dataset.id)">Delete</button>
           </div>`).join("")
       : `<div class="mono" style="font-size:11.5px;color:var(--muted);">No announcements posted yet.</div>`;
   }
@@ -431,7 +431,7 @@
               </div>
               <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(x.subject)} · Due: ${Portal.escapeHtml(x.dueDate)}</div>
             </div>
-            <button class="btn btn-danger btn-sm" onclick="delAdminAsgn('${Portal.escapeHtml(x.id)}')">Delete</button>
+            <button class="btn btn-danger btn-sm" data-id="${Portal.escapeHtml(x.id)}" onclick="delAdminAsgn(this.dataset.id)">Delete</button>
           </div>`).join("")
       : `<div class="mono" style="font-size:11.5px;color:var(--muted);">No deadlines posted yet.</div>`;
   }

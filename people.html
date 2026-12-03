@@ -109,7 +109,7 @@
     const isMe = p.prn === myPrn;
     const isTop = p.helperRank === 1;
     return `
-      <div class="bento-card ${isTop ? 'card-yellow' : ''}" onclick="window.location.href='/profile?prn=${encodeURIComponent(p.prn)}'" style="cursor:pointer;display:flex;align-items:flex-start;gap:12px;">
+      <div class="bento-card ${isTop ? 'card-yellow' : ''}" data-prn="${Portal.escapeHtml(p.prn)}" onclick="openProfileCard(this)" style="cursor:pointer;display:flex;align-items:flex-start;gap:12px;">
         <img src="${p.avatarUrl}" style="width:52px;height:52px;border-radius:14px;border:2px solid var(--border);object-fit:cover;flex-shrink:0;">
         <div style="min-width:0;flex:1;">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
@@ -185,6 +185,8 @@
 
     container.innerHTML = `<div class="cards-grid">${list.map(p => renderPersonCard(p, false)).join("")}</div>`;
   }
+
+  function openProfileCard(el) { if (el?.dataset?.prn) window.location.href = '/profile?prn=' + encodeURIComponent(el.dataset.prn); }
 
   function toggleDirSection(id, hdr) {
     const el = document.getElementById(id);

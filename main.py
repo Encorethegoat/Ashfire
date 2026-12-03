@@ -15,7 +15,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urljoin, urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -72,6 +72,11 @@ PORTAL_SESSIONS_FILE = ROOT_DIR / "portal_sessions.json"
 PORTAL_AUTH_FILE = ROOT_DIR / "portal_auth.json"
 SYNC_CACHE_FILE = ROOT_DIR / "sync_cache.json"
 AVATARS_FILE = ROOT_DIR / "avatars.json"
+WHITELIST_OVERRIDES_FILE = ROOT_DIR / "whitelist_overrides.json"
+AVATARS_DIR = ROOT_DIR / "avatars_cache"
+AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+SYNC_CACHE_DIR = ROOT_DIR / "sync_cache_items"
+SYNC_CACHE_DIR.mkdir(parents=True, exist_ok=True)
 DEFAULT_SUBJECTS: List[Dict[str, str]] = CFG.get("default_subjects", [
     {"code": "CSE1001", "name": "Applied Computational Mathematics"},
     {"code": "CSE1002", "name": "Basic Electrical and Electronics Engineering"},
@@ -114,6 +119,9 @@ _UPSTREAM_SESSIONS: Dict[str, Dict[str, Any]] = {}
 _UPSTREAM_SESSIONS_BY_PRN: Dict[str, Dict[str, Any]] = {}
 _SSE_SUBSCRIBERS: List[Dict[str, Any]] = []
 _SSE_LOCK = threading.Lock()
+_SSE_TICKETS: Dict[str, Dict[str, Any]] = {}
+_AVATAR_MEM_CACHE: Dict[str, str] = {}
+_SYNC_MEM_CACHE: Dict[str, Dict[str, Any]] = {}
 
 
 # =====================================================================
@@ -148,6 +156,7 @@ _SB_SYNC_FILES = {
     "portal_auth.json",
     "sync_cache.json",
     "avatars.json",
+    "whitelist_overrides.json",
 }
 
 
@@ -359,7 +368,7 @@ def _write_json(path: Path, data: Any):
             pass
     if _sb_enabled() and key in _SB_SYNC_FILES:
         # Write synchronously for critical small files so data is guaranteed persisted before response returns
-        if key in ("cr_announcements.json", "cr_assignments.json", "section_crs.json", "user_profiles.json", "helper_credits.json", "shared_notes.json", "portal_sessions.json", "portal_auth.json"):
+        if key in ("cr_announcements.json", "cr_assignments.json", "section_crs.json", "user_profiles.json", "helper_credits.json", "shared_notes.json", "portal_sessions.json", "portal_auth.json", "whitelist_overrides.json"):
             _sb_kv_set(key, data)
         else:
             threading.Thread(target=_sb_kv_set, args=(key, data), daemon=True).start()
@@ -519,8 +528,9 @@ def _persist_portal_sessions():
                 _PORTAL_SESSIONS.pop(tok, None)
                 continue
             prn = str(s.get("prn") or "").strip()
-            av = _avatar_ref(prn, s.get("avatarUrl", ""))
+            av = _avatar_ref(prn, s.get("avatarUrl", ""), signed=False)
             s["avatarUrl"] = av
+            s["lastPersisted"] = now
             clean[tok] = {
                 "prn": prn,
                 "rollNo": s.get("rollNo", ""),
@@ -531,6 +541,7 @@ def _persist_portal_sessions():
                 "role": s.get("role", "student"),
                 "avatarUrl": av,
                 "createdAt": s.get("createdAt", ""),
+                "lastPersisted": now,
                 "expires": float(s.get("expires", now + TOKEN_TTL)),
             }
         _write_json(PORTAL_SESSIONS_FILE, clean)
@@ -562,30 +573,115 @@ def _find_cached_auth(u_in: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def _store_avatar(prn: str, data_uri: str) -> str:
+def _safe_kv_id(raw: str) -> str:
+    return re.sub(r"[^a-zA-Z0-9._-]", "_", str(raw or "").strip())[:64] or "unknown"
+
+
+def _sign_avatar_url(prn: str, ttl_sec: int = 7 * 24 * 3600) -> str:
+    clean_prn = str(prn or "").strip()
+    if not clean_prn or clean_prn == "-":
+        return ""
+    # Round expiry up to 12-hour boundary so browser caching remains stable
+    bucket = 12 * 3600
+    exp = ((int(time.time()) + ttl_sec + bucket - 1) // bucket) * bucket
+    msg = f"av:{clean_prn}:{exp}".encode("utf-8")
+    sig = hmac.new(_server_secret_key(), msg, hashlib.sha256).hexdigest()[:24]
+    return f"/api/avatar/{quote(clean_prn, safe='')}?exp={exp}&sig={sig}"
+
+
+def _verify_avatar_sig(prn: str, exp: Optional[int], sig: Optional[str]) -> bool:
+    if not prn or not exp or not sig:
+        return False
+    if int(exp) < int(time.time()):
+        return False
+    msg = f"av:{prn}:{int(exp)}".encode("utf-8")
+    keys = [_server_secret_key()]
+    leg = _legacy_secret_key()
+    if leg != keys[0]:
+        keys.append(leg)
+    for k in keys:
+        expected = hmac.new(k, msg, hashlib.sha256).hexdigest()[:24]
+        if hmac.compare_digest(expected, str(sig).strip()):
+            return True
+    return False
+
+
+def _store_avatar(prn: str, data_uri: str, signed: bool = True) -> str:
     prn = str(prn or "").strip()
     if not prn or prn == "-":
         return data_uri or ""
     uri = str(data_uri or "").strip()
     if uri.startswith("data:image/") and "svg+xml" not in uri[:32].lower():
+        changed = False
         with _DATA_LOCK:
-            av_db = _read_json(AVATARS_FILE, {})
-            if not isinstance(av_db, dict):
-                av_db = {}
-            if av_db.get(prn) != uri:
-                av_db[prn] = uri
-                _write_json(AVATARS_FILE, av_db)
-    return f"/api/avatar/{quote(prn, safe='')}"
+            if _AVATAR_MEM_CACHE.get(prn) != uri:
+                if len(_AVATAR_MEM_CACHE) >= 300:
+                    _AVATAR_MEM_CACHE.pop(next(iter(_AVATAR_MEM_CACHE)), None)
+                _AVATAR_MEM_CACHE[prn] = uri
+                changed = True
+                try:
+                    (AVATARS_DIR / f"{_safe_kv_id(prn)}.txt").write_text(uri, encoding="utf-8")
+                except Exception:
+                    pass
+        if changed and _sb_enabled():
+            threading.Thread(target=_sb_kv_set, args=(f"avatar:{prn}", uri), daemon=True).start()
+    return _sign_avatar_url(prn) if signed else f"/api/avatar/{quote(prn, safe='')}"
 
 
-def _avatar_ref(prn: str, existing_uri: str = "") -> str:
+def _load_avatar_uri(prn: str) -> str:
+    clean_prn = str(prn or "").strip()
+    if not clean_prn:
+        return ""
+    with _DATA_LOCK:
+        cached = _AVATAR_MEM_CACHE.get(clean_prn)
+        if cached:
+            return cached
+    local_f = AVATARS_DIR / f"{_safe_kv_id(clean_prn)}.txt"
+    if local_f.exists():
+        try:
+            uri = local_f.read_text(encoding="utf-8").strip()
+            if uri.startswith("data:image/"):
+                with _DATA_LOCK:
+                    _AVATAR_MEM_CACHE[clean_prn] = uri
+                return uri
+        except Exception:
+            pass
+    if _sb_enabled():
+        ok, found, val = _sb_kv_get(f"avatar:{clean_prn}")
+        if ok and found and isinstance(val, str) and val.startswith("data:image/"):
+            with _DATA_LOCK:
+                if len(_AVATAR_MEM_CACHE) >= 300:
+                    _AVATAR_MEM_CACHE.pop(next(iter(_AVATAR_MEM_CACHE)), None)
+                _AVATAR_MEM_CACHE[clean_prn] = val
+            try:
+                local_f.write_text(val, encoding="utf-8")
+            except Exception:
+                pass
+            return val
+    # Backward-compatible lazy migration from legacy monolithic caches (zero old avatars lost)
+    for legacy_path in (AVATARS_FILE, LEADERBOARD_FILE, PORTAL_AUTH_FILE, SYNC_CACHE_FILE):
+        leg = _read_json(legacy_path, {})
+        if not isinstance(leg, dict) or clean_prn not in leg:
+            continue
+        entry = leg[clean_prn]
+        cand = entry if isinstance(entry, str) else (
+            (entry.get("avatarUrl") or (entry.get("profile") or {}).get("avatarUrl") or "")
+            if isinstance(entry, dict) else ""
+        )
+        if isinstance(cand, str) and cand.startswith("data:image/") and "svg+xml" not in cand[:32].lower():
+            _store_avatar(clean_prn, cand, signed=False)
+            return cand
+    return ""
+
+
+def _avatar_ref(prn: str, existing_uri: str = "", signed: bool = True) -> str:
     prn = str(prn or "").strip()
     if not prn or prn == "-":
         return existing_uri or ""
     uri = str(existing_uri or "").strip()
     if uri.startswith("data:image/"):
-        return _store_avatar(prn, uri)
-    return f"/api/avatar/{quote(prn, safe='')}"
+        return _store_avatar(prn, uri, signed=signed)
+    return _sign_avatar_url(prn) if signed else f"/api/avatar/{quote(prn, safe='')}"
 
 
 def _save_cached_auth(prn: str, login_id: str, password: str, name: str, avatar_url: str, section: str, roll_no: str):
@@ -597,7 +693,7 @@ def _save_cached_auth(prn: str, login_id: str, password: str, name: str, avatar_
             auth_db = {}
         salt_hex, hash_hex = _hash_password(password)
         rec = find_student_record(login_id, prn) or {}
-        av_ref = _avatar_ref(prn, avatar_url)
+        av_ref = _avatar_ref(prn, avatar_url, signed=False)
         auth_db[prn] = {
             "prn": prn,
             "loginId": login_id.strip(),
@@ -614,27 +710,64 @@ def _save_cached_auth(prn: str, login_id: str, password: str, name: str, avatar_
 
 
 def _save_sync_cache(prn: str, sync_data: Dict[str, Any]):
+    prn = str(prn or "").strip()
     if not prn or prn == "-":
         return
+    entry = {k: v for k, v in sync_data.items() if k != "syncSessionToken"}
+    if isinstance(entry.get("profile"), dict):
+        prof_copy = dict(entry["profile"])
+        prof_copy["avatarUrl"] = _avatar_ref(prn, prof_copy.get("avatarUrl", ""), signed=False)
+        entry["profile"] = prof_copy
+    entry["syncedAtMs"] = int(entry.get("syncedAtMs") or time.time() * 1000)
     with _DATA_LOCK:
-        cache = _read_json(SYNC_CACHE_FILE, {})
-        if not isinstance(cache, dict):
-            cache = {}
-        # Keep a lightweight copy without temporary upstream token or inline base64 avatar
-        entry = {k: v for k, v in sync_data.items() if k != "syncSessionToken"}
-        if isinstance(entry.get("profile"), dict):
-            prof_copy = dict(entry["profile"])
-            prof_copy["avatarUrl"] = _avatar_ref(prn, prof_copy.get("avatarUrl", ""))
-            entry["profile"] = prof_copy
-        entry["syncedAtMs"] = int(entry.get("syncedAtMs") or time.time() * 1000)
-        cache[prn] = entry
-        _write_json(SYNC_CACHE_FILE, cache)
+        if len(_SYNC_MEM_CACHE) >= 120:
+            _SYNC_MEM_CACHE.pop(next(iter(_SYNC_MEM_CACHE)), None)
+        _SYNC_MEM_CACHE[prn] = entry
+        try:
+            (SYNC_CACHE_DIR / f"{_safe_kv_id(prn)}.json").write_text(
+                json.dumps(entry, ensure_ascii=False), encoding="utf-8"
+            )
+        except Exception:
+            pass
+    if _sb_enabled():
+        threading.Thread(target=_sb_kv_set, args=(f"sync_cache:{prn}", entry), daemon=True).start()
 
 
 def _get_sync_cache(prn: str) -> Optional[Dict[str, Any]]:
-    cache = _read_json(SYNC_CACHE_FILE, {})
-    if isinstance(cache, dict) and prn in cache and isinstance(cache[prn], dict):
-        return cache[prn]
+    prn = str(prn or "").strip()
+    if not prn or prn == "-":
+        return None
+    with _DATA_LOCK:
+        if prn in _SYNC_MEM_CACHE:
+            return _SYNC_MEM_CACHE[prn]
+    local_f = SYNC_CACHE_DIR / f"{_safe_kv_id(prn)}.json"
+    if local_f.exists():
+        try:
+            entry = json.loads(local_f.read_text(encoding="utf-8"))
+            if isinstance(entry, dict):
+                with _DATA_LOCK:
+                    _SYNC_MEM_CACHE[prn] = entry
+                return entry
+        except Exception:
+            pass
+    if _sb_enabled():
+        ok, found, val = _sb_kv_get(f"sync_cache:{prn}")
+        if ok and found and isinstance(val, dict):
+            with _DATA_LOCK:
+                if len(_SYNC_MEM_CACHE) >= 120:
+                    _SYNC_MEM_CACHE.pop(next(iter(_SYNC_MEM_CACHE)), None)
+                _SYNC_MEM_CACHE[prn] = val
+            try:
+                local_f.write_text(json.dumps(val, ensure_ascii=False), encoding="utf-8")
+            except Exception:
+                pass
+            return val
+    # Fallback to legacy monolithic sync_cache.json (zero data lost) + lazy migrate
+    legacy = _read_json(SYNC_CACHE_FILE, {})
+    if isinstance(legacy, dict) and prn in legacy and isinstance(legacy[prn], dict):
+        entry = legacy[prn]
+        _save_sync_cache(prn, entry)
+        return entry
     return None
 
 
@@ -656,23 +789,67 @@ def normalize_section(sec: Optional[str]) -> str:
     return s.upper() if len(s) <= 3 else s
 
 
+def _load_whitelist_overrides() -> Dict[str, Any]:
+    ov = _read_json(WHITELIST_OVERRIDES_FILE, {})
+    if not isinstance(ov, dict):
+        ov = {}
+    added = ov.get("added") if isinstance(ov.get("added"), list) else []
+    removed = ov.get("removed") if isinstance(ov.get("removed"), list) else []
+    return {"added": added, "removed": removed}
+
+
 def load_whitelist() -> Dict[str, Any]:
+    base_students: List[Dict[str, Any]] = []
+    base_sections: List[str] = []
     data = _read_json(WHITELIST_FILE, None)
     if isinstance(data, dict) and isinstance(data.get("students"), list) and len(data["students"]) > 0:
-        sections = data.get("sections") or sorted({normalize_section(s.get("section")) for s in data["students"]})
-        return {"sections": sections, "students": data["students"]}
+        base_students = list(data["students"])
+        base_sections = list(data.get("sections") or [])
+    else:
+        legacy = _read_json(LEGACY_WHITELIST_FILE, None)
+        if isinstance(legacy, dict) and isinstance(legacy.get("students"), list):
+            base_students = [{**s, "section": normalize_section(s.get("section") or "I")} for s in legacy["students"]]
+        else:
+            base_students = [{**m, "section": normalize_section(m.get("section") or "I")} for m in CFG.get("default_whitelist", [])]
 
-    legacy = _read_json(LEGACY_WHITELIST_FILE, None)
-    if isinstance(legacy, dict) and isinstance(legacy.get("students"), list):
-        students = [{**s, "section": normalize_section(s.get("section") or "I")} for s in legacy["students"]]
-        payload = {"sections": sorted({s["section"] for s in students}) or ["I"], "students": students}
-        _write_json(WHITELIST_FILE, payload)
-        return payload
+    ov = _load_whitelist_overrides()
+    removed_set = {str(k or "").strip().lower() for k in ov["removed"] if str(k or "").strip()}
 
-    must_have = [{**m, "section": normalize_section(m.get("section") or "I")} for m in CFG.get("default_whitelist", [])]
-    payload = {"sections": sorted({s["section"] for s in must_have}) or ["I"], "students": must_have}
-    _write_json(WHITELIST_FILE, payload)
-    return payload
+    merged: List[Dict[str, Any]] = []
+    seen_prns = set()
+    seen_emails = set()
+    for s in base_students:
+        prn = str(s.get("prn") or "").strip()
+        email = str(s.get("email") or "").strip().lower()
+        if (prn and prn.lower() in removed_set) or (email and email in removed_set):
+            continue
+        merged.append(s)
+        if prn:
+            seen_prns.add(prn.lower())
+        if email:
+            seen_emails.add(email)
+
+    for s in ov["added"]:
+        if not isinstance(s, dict):
+            continue
+        prn = str(s.get("prn") or "").strip()
+        email = str(s.get("email") or "").strip().lower()
+        if (prn and prn.lower() in removed_set) or (email and email in removed_set):
+            continue
+        if (prn and prn.lower() in seen_prns) or (email and email in seen_emails):
+            continue
+        merged.append({**s, "section": normalize_section(s.get("section") or "I")})
+        if prn:
+            seen_prns.add(prn.lower())
+        if email:
+            seen_emails.add(email)
+
+    sec_set = list(base_sections)
+    for s in merged:
+        sn = normalize_section(s.get("section") or "I")
+        if sn not in sec_set:
+            sec_set.append(sn)
+    return {"sections": sec_set or ["I"], "students": merged}
 
 
 def find_student_record(identifier: str = "", resolved_prn: str = "") -> Optional[Dict[str, Any]]:
@@ -1752,7 +1929,7 @@ def _update_leaderboard_cache(sync_data: Dict[str, Any]):
             "rollNo": str(rec.get("rollNo") or ""),
             "section": sec,
             "name": _resolve_display_name(prof.get("name"), prn),
-            "avatarUrl": _avatar_ref(prn, prof.get("avatarUrl") or ""),
+            "avatarUrl": _avatar_ref(prn, prof.get("avatarUrl") or "", signed=False),
             "marksObtained": round(obt, 2),
             "marksMax": round(denom, 2),
             "marksPct": marks_pct,
@@ -2059,11 +2236,34 @@ def require_user(authorization: Optional[str] = Header(default=None)) -> Dict[st
         raise HTTPException(status_code=401, detail="Sign in required.")
     tok = authorization.split(" ", 1)[1].strip()
     sess = _PORTAL_SESSIONS.get(tok)
-    if not sess or float(sess.get("expires", 0) or 0) < time.time():
+    now = time.time()
+    if not sess or float(sess.get("expires", 0) or 0) < now:
         _PORTAL_SESSIONS.pop(tok, None)
         raise HTTPException(status_code=401, detail="Session expired. Please sign in again.")
-    sess["expires"] = time.time() + TOKEN_TTL
+
+    # Live authorization enforcement: revoked CRs and removed students take effect immediately
+    login_id = str(sess.get("loginId") or "").strip()
+    prn = str(sess.get("prn") or "").strip()
+    live_role = resolve_role(login_id, prn)
+    if live_role != "admin" and not is_whitelisted(login_id, prn):
+        _PORTAL_SESSIONS.pop(tok, None)
+        threading.Thread(target=_persist_portal_sessions, daemon=True).start()
+        raise HTTPException(status_code=403, detail="Your portal access has been revoked. Contact Admin.")
+
+    sess["role"] = live_role
+    if live_role == "cr":
+        cr_sec = get_cr_section(login_id, prn)
+        if cr_sec:
+            sess["section"] = cr_sec
+
+    sess["expires"] = now + TOKEN_TTL
     sess["_token"] = tok
+
+    # Lazily flush extended 30-day expiry to Supabase at most once every 12 hours
+    last_p = float(sess.get("lastPersisted", 0) or 0)
+    if now - last_p > 12 * 3600:
+        sess["lastPersisted"] = now
+        threading.Thread(target=_persist_portal_sessions, daemon=True).start()
     return sess
 
 
@@ -2169,24 +2369,27 @@ def _effective_section(user: Dict[str, Any], requested: Optional[str] = None) ->
 
 
 @app.get("/api/avatar/{prn}")
-def get_student_avatar(prn: str):
+def get_student_avatar(
+    prn: str,
+    exp: Optional[int] = Query(default=None),
+    sig: Optional[str] = Query(default=None),
+    authorization: Optional[str] = Header(default=None),
+):
     clean_prn = str(prn or "").strip()
     if not clean_prn or len(clean_prn) > 40:
         raise HTTPException(status_code=400, detail="Invalid PRN.")
-    av_db = _read_json(AVATARS_FILE, {})
-    uri = av_db.get(clean_prn, "") if isinstance(av_db, dict) else ""
 
-    # Backward-compatible lazy migration from legacy caches (zero old avatars lost)
-    if not uri or not str(uri).startswith("data:image/"):
-        for legacy_path in (LEADERBOARD_FILE, PORTAL_AUTH_FILE, SYNC_CACHE_FILE):
-            leg = _read_json(legacy_path, {})
-            if isinstance(leg, dict) and clean_prn in leg and isinstance(leg[clean_prn], dict):
-                cand = leg[clean_prn].get("avatarUrl") or (leg[clean_prn].get("profile") or {}).get("avatarUrl") or ""
-                if isinstance(cand, str) and cand.startswith("data:image/") and "svg+xml" not in cand[:32].lower():
-                    uri = cand
-                    _store_avatar(clean_prn, cand)
-                    break
+    authorized = _verify_avatar_sig(clean_prn, exp, sig)
+    if not authorized and authorization and authorization.startswith("Bearer "):
+        _ensure_portal_sessions_loaded()
+        tok = authorization.split(" ", 1)[1].strip()
+        s = _PORTAL_SESSIONS.get(tok)
+        if s and float(s.get("expires", 0) or 0) >= time.time():
+            authorized = True
+    if not authorized:
+        raise HTTPException(status_code=403, detail="Signed or authenticated avatar request required.")
 
+    uri = _load_avatar_uri(clean_prn)
     if not uri or not str(uri).startswith("data:image/"):
         rec = find_student_record("", clean_prn) or {}
         lb_e = _read_json(LEADERBOARD_FILE, {}).get(clean_prn, {})
@@ -2200,7 +2403,7 @@ def get_student_avatar(prn: str):
         return Response(
             content=raw_bytes,
             media_type=mime,
-            headers={"Cache-Control": "public, max-age=3600"},
+            headers={"Cache-Control": "private, max-age=3600"},
         )
     except Exception:
         fallback = generate_initials_svg(clean_prn, clean_prn)
@@ -2208,7 +2411,7 @@ def get_student_avatar(prn: str):
         return Response(
             content=raw_bytes,
             media_type="image/svg+xml",
-            headers={"Cache-Control": "public, max-age=300"},
+            headers={"Cache-Control": "private, max-age=300"},
         )
 
 
@@ -2245,7 +2448,7 @@ def portal_login(req: LoginReq, request: Request):
         user_sec = cr_sec or resolve_user_section(u_in, prn, cached_auth.get("section", ""))
         roll_no = str(rec.get("rollNo") or cached_auth.get("rollNo") or "")
         name = _resolve_display_name(cached_auth.get("name"), prn, u_in)
-        avatar = cached_auth.get("avatarUrl") or generate_initials_svg(name, prn)
+        avatar = _avatar_ref(prn, cached_auth.get("avatarUrl") or "")
 
         cached_sync = _get_sync_cache(prn)
         if cached_sync:
@@ -2464,7 +2667,8 @@ def portal_feed(
         cr_asgns = _filter_by_section(cr_asgns, eff_sec)
     return {
         "user": {
-            **{k: user[k] for k in ("prn", "rollNo", "section", "name", "role", "avatarUrl")},
+            **{k: user[k] for k in ("prn", "rollNo", "section", "name", "role")},
+            "avatarUrl": _avatar_ref(user["prn"], user.get("avatarUrl") or ""),
             "bioTitle": bio_title,
             "helperCredits": helper_credits,
             "helperRank": helper_rank,
@@ -3040,7 +3244,7 @@ def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(requir
         "fileSize": file_size,
         "uploaderPrn": up_prn,
         "uploaderName": user["name"],
-        "uploaderAvatar": _avatar_ref(up_prn, user.get("avatarUrl") or ""),
+        "uploaderAvatar": _avatar_ref(up_prn, user.get("avatarUrl") or "", signed=False),
         "createdAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
         "downloads": [],
     }
@@ -3074,7 +3278,7 @@ def download_shared_note(
 
     def _award_credit():
         nonlocal awarded
-        if my_prn and up_prn:
+        if my_prn and up_prn and my_prn != up_prn:
             with _DATA_LOCK:
                 fresh_notes = _read_json(SHARED_NOTES_FILE, [])
                 fresh_target = next((n for n in fresh_notes if n.get("id") == note_id), None)
@@ -3132,29 +3336,31 @@ def download_shared_note(
 
 @app.delete("/api/notes/{note_id}")
 def delete_shared_note(note_id: str, user: Dict[str, Any] = Depends(require_user)):
-    notes = _read_json(SHARED_NOTES_FILE, [])
-    target = next((n for n in notes if n.get("id") == note_id), None)
-    if not target:
-        raise HTTPException(status_code=404, detail="Not found.")
-    n_sec = normalize_section(target.get("section") or "I")
-    is_owner = str(target.get("uploaderPrn") or "").strip() == str(user["prn"]).strip()
-    is_sec_cr = user["role"] == "cr" and n_sec == normalize_section(user["section"])
-    if not is_owner and not is_sec_cr and user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="Only the uploader, section CR, or Admin can delete this.")
-    stored_name = target.get("storedName", "")
+    with _DATA_LOCK:
+        notes = _read_json(SHARED_NOTES_FILE, [])
+        target = next((n for n in notes if n.get("id") == note_id), None)
+        if not target:
+            raise HTTPException(status_code=404, detail="Not found.")
+        n_sec = normalize_section(target.get("section") or "I")
+        is_owner = str(target.get("uploaderPrn") or "").strip() == str(user["prn"]).strip()
+        is_sec_cr = user["role"] == "cr" and n_sec == normalize_section(user["section"])
+        if not is_owner and not is_sec_cr and user["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Only the uploader, section CR, or Admin can delete this.")
+        stored_name = target.get("storedName", "")
+        drive_fid = str(target.get("driveFileId") or "").strip()
+        notes = [n for n in notes if n.get("id") != note_id]
+        _write_json(SHARED_NOTES_FILE, notes)
+
     fpath = UPLOADS_DIR / stored_name
-    if fpath.exists():
+    if stored_name and fpath.exists():
         try:
             fpath.unlink()
         except Exception:
             pass
-    drive_fid = str(target.get("driveFileId") or "").strip()
     if drive_fid:
         threading.Thread(target=_gdrive_delete, args=(drive_fid,), daemon=True).start()
     elif stored_name:
         threading.Thread(target=_sb_storage_delete, args=(stored_name,), daemon=True).start()
-    notes = [n for n in notes if n.get("id") != note_id]
-    _write_json(SHARED_NOTES_FILE, notes)
     return {"ok": True}
 
 
@@ -3220,31 +3426,45 @@ def create_announcement(req: AnnouncementReq, user: Dict[str, Any] = Depends(req
         "createdAt": now_ist.strftime("%d %b %Y, %I:%M %p"),
         "createdAtIso": now_ist.isoformat(),
     }
-    items.insert(0, item)
-    _write_json(ANNOUNCEMENTS_FILE, items[:120])
+    with _DATA_LOCK:
+        items = _read_json(ANNOUNCEMENTS_FILE, [])
+        items.insert(0, item)
+        items = items[:120]
+        _write_json(ANNOUNCEMENTS_FILE, items)
     broadcast_announcement_event(item)
     return {"ok": True, "item": item, "announcements": _filter_by_section(items, user["section"]) if user["role"] != "admin" else items}
 
 
 @app.delete("/api/cr/announcements/{item_id}")
 def delete_announcement(item_id: str, user: Dict[str, Any] = Depends(require_cr_or_admin)):
-    items = _read_json(ANNOUNCEMENTS_FILE, [])
-    target = next((i for i in items if i.get("id") == item_id), None)
-    if target and user["role"] != "admin" and normalize_section(target.get("section") or "I") != normalize_section(user["section"]):
-        raise HTTPException(status_code=403, detail="You can only delete announcements in your own section.")
-    items = [i for i in items if i.get("id") != item_id]
-    _write_json(ANNOUNCEMENTS_FILE, items)
+    with _DATA_LOCK:
+        items = _read_json(ANNOUNCEMENTS_FILE, [])
+        target = next((i for i in items if i.get("id") == item_id), None)
+        if target and user["role"] != "admin" and normalize_section(target.get("section") or "I") != normalize_section(user["section"]):
+            raise HTTPException(status_code=403, detail="You can only delete announcements in your own section.")
+        items = [i for i in items if i.get("id") != item_id]
+        _write_json(ANNOUNCEMENTS_FILE, items)
     return {"ok": True, "announcements": items}
+
+
+def _validate_optional_http_url(raw_url: str) -> str:
+    url = (raw_url or "").strip()
+    if not url:
+        return ""
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(status_code=400, detail="Resource URL must start with http:// or https://")
+    return url
 
 
 @app.post("/api/cr/assignments")
 def create_cr_assignment(req: CrAssignmentReq, user: Dict[str, Any] = Depends(require_cr_or_admin)):
+    safe_url = _validate_optional_http_url(req.downloadUrl)
     target_sec = (
         ("ALL" if (req.section or "").strip().upper() == "ALL" else normalize_section(req.section))
         if user["role"] == "admin" and req.section
         else normalize_section(user["section"])
     )
-    items = _read_json(CR_ASSIGNMENTS_FILE, [])
     raw_due = req.dueDate.strip()
     due_label = raw_due
     due_ts = None
@@ -3275,25 +3495,29 @@ def create_cr_assignment(req: CrAssignmentReq, user: Dict[str, Any] = Depends(re
         "dueDate": due_label,
         "dueTs": due_ts,
         "dueIso": due_iso,
-        "downloadUrl": req.downloadUrl.strip(),
+        "downloadUrl": safe_url,
         "notes": req.notes.strip(),
         "postedBy": user["name"],
         "createdAt": datetime.now(IST).strftime("%d %b %Y, %I:%M %p"),
     }
-    items.insert(0, item)
-    _write_json(CR_ASSIGNMENTS_FILE, items[:150])
+    with _DATA_LOCK:
+        items = _read_json(CR_ASSIGNMENTS_FILE, [])
+        items.insert(0, item)
+        items = items[:150]
+        _write_json(CR_ASSIGNMENTS_FILE, items)
     broadcast_assignment_event(item)
     return {"ok": True, "item": item, "crAssignments": _filter_by_section(items, user["section"]) if user["role"] != "admin" else items}
 
 
 @app.delete("/api/cr/assignments/{item_id}")
 def delete_cr_assignment(item_id: str, user: Dict[str, Any] = Depends(require_cr_or_admin)):
-    items = _read_json(CR_ASSIGNMENTS_FILE, [])
-    target = next((i for i in items if i.get("id") == item_id), None)
-    if target and user["role"] != "admin" and normalize_section(target.get("section") or "I") != normalize_section(user["section"]):
-        raise HTTPException(status_code=403, detail="You can only delete assignments in your own section.")
-    items = [i for i in items if i.get("id") != item_id]
-    _write_json(CR_ASSIGNMENTS_FILE, items)
+    with _DATA_LOCK:
+        items = _read_json(CR_ASSIGNMENTS_FILE, [])
+        target = next((i for i in items if i.get("id") == item_id), None)
+        if target and user["role"] != "admin" and normalize_section(target.get("section") or "I") != normalize_section(user["section"]):
+            raise HTTPException(status_code=403, detail="You can only delete assignments in your own section.")
+        items = [i for i in items if i.get("id") != item_id]
+        _write_json(CR_ASSIGNMENTS_FILE, items)
     return {"ok": True, "crAssignments": items}
 
 
@@ -3323,34 +3547,63 @@ def add_to_whitelist(req: WhitelistAddReq, user: Dict[str, Any] = Depends(requir
     )
     if not prn and not email:
         raise HTTPException(status_code=400, detail="Provide at least a Student PRN or Email.")
-    wl = load_whitelist()
-    exists = any(
-        (prn and s.get("prn") == prn) or (email and s.get("email", "").lower() == email)
-        for s in wl["students"]
-    )
-    if not exists:
-        wl["students"].append({
-            "rollNo": roll_no,
-            "prn": prn,
-            "email": email,
-            "name": name,
-            "section": target_sec,
-        })
-        if target_sec not in wl["sections"]:
-            wl["sections"].append(target_sec)
-        _write_json(WHITELIST_FILE, wl)
+    with _DATA_LOCK:
+        ov = _load_whitelist_overrides()
+        # Un-remove if previously removed
+        keys_low = {k for k in (prn.lower(), email) if k}
+        ov["removed"] = [r for r in ov["removed"] if str(r or "").strip().lower() not in keys_low]
+        wl = load_whitelist()
+        exists = any(
+            (prn and str(s.get("prn") or "").strip().lower() == prn.lower())
+            or (email and str(s.get("email") or "").strip().lower() == email)
+            for s in wl["students"]
+        )
+        if not exists:
+            ov["added"] = [
+                a for a in ov["added"]
+                if not ((prn and str(a.get("prn") or "").strip().lower() == prn.lower())
+                        or (email and str(a.get("email") or "").strip().lower() == email))
+            ]
+            ov["added"].append({
+                "rollNo": roll_no,
+                "prn": prn,
+                "email": email,
+                "name": name,
+                "section": target_sec,
+            })
+        _write_json(WHITELIST_OVERRIDES_FILE, ov)
     return {"ok": True, "section": target_sec}
 
 
 @app.delete("/api/cr/whitelist/{key}")
 def remove_from_whitelist(key: str, user: Dict[str, Any] = Depends(require_admin)):
     k = key.strip().lower()
-    wl = load_whitelist()
-    wl["students"] = [
-        s for s in wl["students"]
-        if str(s.get("prn", "")).strip().lower() != k and str(s.get("email", "")).strip().lower() != k
-    ]
-    _write_json(WHITELIST_FILE, wl)
+    if not k:
+        raise HTTPException(status_code=400, detail="Missing student key.")
+    with _DATA_LOCK:
+        ov = _load_whitelist_overrides()
+        # Find both PRN and email for the student so removing by either key blocks both
+        wl = load_whitelist()
+        keys_to_remove = {k}
+        for s in wl["students"]:
+            s_prn = str(s.get("prn") or "").strip().lower()
+            s_email = str(s.get("email") or "").strip().lower()
+            if s_prn == k or s_email == k:
+                if s_prn:
+                    keys_to_remove.add(s_prn)
+                if s_email:
+                    keys_to_remove.add(s_email)
+        ov["added"] = [
+            a for a in ov["added"]
+            if str(a.get("prn") or "").strip().lower() not in keys_to_remove
+            and str(a.get("email") or "").strip().lower() not in keys_to_remove
+        ]
+        existing_rem = {str(r or "").strip().lower() for r in ov["removed"]}
+        for rk in keys_to_remove:
+            if rk and rk not in existing_rem:
+                ov["removed"].append(rk)
+                existing_rem.add(rk)
+        _write_json(WHITELIST_OVERRIDES_FILE, ov)
     return {"ok": True}
 
 
@@ -3362,7 +3615,8 @@ def admin_overview(user: Dict[str, Any] = Depends(require_admin)):
     sections = wl_data.get("sections", [])
     lb = _read_json(LEADERBOARD_FILE, {})
     auth_db = _read_json(PORTAL_AUTH_FILE, {})
-    sync_cache = _read_json(SYNC_CACHE_FILE, {})
+    legacy_sc = _read_json(SYNC_CACHE_FILE, {})
+    sync_cache = {**(legacy_sc if isinstance(legacy_sc, dict) else {}), **_SYNC_MEM_CACHE}
     anns = _read_json(ANNOUNCEMENTS_FILE, [])
     asgns = _read_json(CR_ASSIGNMENTS_FILE, [])
     sec_crs = load_section_crs()
@@ -3487,16 +3741,17 @@ def admin_assign_section_cr(req: SectionCrReq, user: Dict[str, Any] = Depends(re
     final_email = email or str(rec.get("email") or "").strip().lower()
     final_name = req.name.strip() or rec.get("name") or final_prn or final_email
 
-    sec_crs = load_section_crs()
-    lst = sec_crs.setdefault(sec, [])
-    exists = any(
-        (final_prn and str(c.get("prn") or "").strip() == final_prn)
-        or (final_email and str(c.get("email") or "").strip().lower() == final_email)
-        for c in lst
-    )
-    if not exists:
-        lst.append({"prn": final_prn, "email": final_email, "name": final_name})
-        _write_json(SECTION_CRS_FILE, sec_crs)
+    with _DATA_LOCK:
+        sec_crs = load_section_crs()
+        lst = sec_crs.setdefault(sec, [])
+        exists = any(
+            (final_prn and str(c.get("prn") or "").strip() == final_prn)
+            or (final_email and str(c.get("email") or "").strip().lower() == final_email)
+            for c in lst
+        )
+        if not exists:
+            lst.append({"prn": final_prn, "email": final_email, "name": final_name})
+            _write_json(SECTION_CRS_FILE, sec_crs)
     return {"ok": True, "section": sec, "sectionCrs": sec_crs}
 
 
@@ -3504,15 +3759,16 @@ def admin_assign_section_cr(req: SectionCrReq, user: Dict[str, Any] = Depends(re
 def admin_remove_section_cr(section: str, key: str, user: Dict[str, Any] = Depends(require_admin)):
     sec = normalize_section(section)
     k = key.strip().lower()
-    sec_crs = load_section_crs()
-    if sec in sec_crs:
-        sec_crs[sec] = [
-            c for c in sec_crs[sec]
-            if str(c.get("prn") or "").strip().lower() != k and str(c.get("email") or "").strip().lower() != k
-        ]
-        if not sec_crs[sec]:
-            sec_crs.pop(sec, None)
-        _write_json(SECTION_CRS_FILE, sec_crs)
+    with _DATA_LOCK:
+        sec_crs = load_section_crs()
+        if sec in sec_crs:
+            sec_crs[sec] = [
+                c for c in sec_crs[sec]
+                if str(c.get("prn") or "").strip().lower() != k and str(c.get("email") or "").strip().lower() != k
+            ]
+            if not sec_crs[sec]:
+                sec_crs.pop(sec, None)
+            _write_json(SECTION_CRS_FILE, sec_crs)
     return {"ok": True, "sectionCrs": sec_crs}
 
 
@@ -3521,34 +3777,72 @@ def admin_reset_user_credits(prn: str, user: Dict[str, Any] = Depends(require_ad
     target_prn = prn.strip()
     if not target_prn:
         raise HTTPException(status_code=400, detail="PRN is required.")
-    credits_db = _read_json(HELPER_CREDITS_FILE, {})
-    credits_db[target_prn] = 0
-    _write_json(HELPER_CREDITS_FILE, credits_db)
+    with _DATA_LOCK:
+        credits_db = _read_json(HELPER_CREDITS_FILE, {})
+        credits_db[target_prn] = 0
+        _write_json(HELPER_CREDITS_FILE, credits_db)
     return {"ok": True, "prn": target_prn, "credits": 0}
 
 
 @app.post("/api/admin/credits/reset-all")
 def admin_reset_all_credits(user: Dict[str, Any] = Depends(require_admin)):
-    _write_json(HELPER_CREDITS_FILE, {})
+    with _DATA_LOCK:
+        _write_json(HELPER_CREDITS_FILE, {})
     return {"ok": True}
 
 
 
 
 # --- REAL-TIME NOTIFICATIONS (SSE + WEB PUSH) & ANDROID WIDGET ROUTES ---
+@app.post("/api/portal/sse-ticket")
+def issue_sse_ticket(user: Dict[str, Any] = Depends(require_user)):
+    now = time.time()
+    ticket = secrets.token_urlsafe(24)
+    with _SSE_LOCK:
+        for k in [k for k, v in list(_SSE_TICKETS.items()) if v["expires"] < now]:
+            _SSE_TICKETS.pop(k, None)
+        _SSE_TICKETS[ticket] = {
+            "prn": user["prn"],
+            "section": normalize_section(user.get("section") or "I"),
+            "role": user.get("role", "student"),
+            "expires": now + 60.0,
+        }
+    return {"ticket": ticket, "expiresIn": 60}
+
+
 @app.get("/api/portal/events")
-async def portal_events_stream(token: str = Query(...)):
-    _ensure_portal_sessions_loaded()
-    sess = _PORTAL_SESSIONS.get(token.strip())
-    if not sess or sess["expires"] < time.time():
-        raise HTTPException(status_code=401, detail="Invalid or expired session token.")
+async def portal_events_stream(
+    ticket: Optional[str] = Query(default=None),
+    token: Optional[str] = Query(default=None),
+):
+    now = time.time()
+    sub_meta = None
+    if ticket:
+        with _SSE_LOCK:
+            t_obj = _SSE_TICKETS.pop(ticket.strip(), None)
+        if not t_obj or float(t_obj.get("expires", 0) or 0) < now:
+            raise HTTPException(status_code=401, detail="Invalid or expired SSE ticket.")
+        sub_meta = t_obj
+    elif token:
+        # Temporary backward compatibility for already-open tabs before SW refresh
+        _ensure_portal_sessions_loaded()
+        sess = _PORTAL_SESSIONS.get(token.strip())
+        if not sess or float(sess.get("expires", 0) or 0) < now:
+            raise HTTPException(status_code=401, detail="Invalid or expired session token.")
+        sub_meta = {
+            "prn": sess["prn"],
+            "section": normalize_section(sess.get("section") or "I"),
+            "role": resolve_role(sess.get("loginId", ""), sess.get("prn", "")),
+        }
+    else:
+        raise HTTPException(status_code=401, detail="SSE ticket required.")
 
     loop = asyncio.get_running_loop()
     q: asyncio.Queue = asyncio.Queue(maxsize=32)
     entry = {
-        "prn": sess["prn"],
-        "section": normalize_section(sess.get("section") or "I"),
-        "role": sess.get("role", "student"),
+        "prn": sub_meta["prn"],
+        "section": normalize_section(sub_meta.get("section") or "I"),
+        "role": sub_meta.get("role", "student"),
         "loop": loop,
         "queue": q,
     }
@@ -3601,24 +3895,26 @@ def push_subscribe(req: PushSubReq, user: Dict[str, Any] = Depends(require_user)
     ep = str((req.subscription or {}).get("endpoint") or "").strip()
     if not ep:
         raise HTTPException(status_code=400, detail="Missing push endpoint.")
-    subs = _read_json(PUSH_SUBS_FILE, [])
-    subs = [s for s in subs if (s.get("subscription") or {}).get("endpoint") != ep]
-    subs.append({
-        "prn": str(user["prn"]).strip(),
-        "section": normalize_section(user["section"]),
-        "subscription": req.subscription,
-        "updatedAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
-    })
-    _write_json(PUSH_SUBS_FILE, subs)
+    with _DATA_LOCK:
+        subs = _read_json(PUSH_SUBS_FILE, [])
+        subs = [s for s in subs if (s.get("subscription") or {}).get("endpoint") != ep]
+        subs.append({
+            "prn": str(user["prn"]).strip(),
+            "section": normalize_section(user["section"]),
+            "subscription": req.subscription,
+            "updatedAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
+        })
+        _write_json(PUSH_SUBS_FILE, subs)
     return {"ok": True}
 
 
 @app.post("/api/push/unsubscribe")
 def push_unsubscribe(req: PushSubReq, user: Dict[str, Any] = Depends(require_user)):
     ep = str((req.subscription or {}).get("endpoint") or "").strip()
-    subs = _read_json(PUSH_SUBS_FILE, [])
-    subs = [s for s in subs if (s.get("subscription") or {}).get("endpoint") != ep]
-    _write_json(PUSH_SUBS_FILE, subs)
+    with _DATA_LOCK:
+        subs = _read_json(PUSH_SUBS_FILE, [])
+        subs = [s for s in subs if (s.get("subscription") or {}).get("endpoint") != ep]
+        _write_json(PUSH_SUBS_FILE, subs)
     return {"ok": True}
 
 
@@ -3636,6 +3932,7 @@ def get_widget_summary(
     token: Optional[str] = Query(default=None),
     authorization: Optional[str] = Header(default=None),
 ):
+    _ensure_portal_sessions_loaded()
     prn = ""
     if token:
         wtoks = _read_json(WIDGET_TOKENS_FILE, {})

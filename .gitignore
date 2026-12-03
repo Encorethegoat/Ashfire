@@ -19,6 +19,9 @@ portal_sessions.json
 portal_auth.json
 sync_cache.json
 avatars.json
+whitelist_overrides.json
+avatars_cache/
+sync_cache_items/
 uploads/
 *.xlsx
 

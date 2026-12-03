@@ -109,6 +109,7 @@ const Portal = {
       } catch {}
     }
     if (this._sse) { try { this._sse.close(); } catch {} }
+    if (this._sseRetryTimer) clearTimeout(this._sseRetryTimer);
     if (this._pollTimer) clearInterval(this._pollTimer);
     const savedTheme = this.getTheme();
     localStorage.clear();
@@ -151,6 +152,7 @@ const Portal = {
       await this.api("/api/portal/logout-all", { method: "POST" });
     } catch {}
     if (this._sse) { try { this._sse.close(); } catch {} }
+    if (this._sseRetryTimer) clearTimeout(this._sseRetryTimer);
     if (this._pollTimer) clearInterval(this._pollTimer);
     const savedTheme = this.getTheme();
     localStorage.clear();
@@ -469,29 +471,43 @@ const Portal = {
     const cachedAsgns = this.getData()?.crAssignments || [];
     cachedAsgns.forEach(x => { if (x.id) this._seenAsgnIds.add(x.id); });
 
-    try {
-      const es = new EventSource(`/api/portal/events?token=${encodeURIComponent(tok)}`);
-      es.addEventListener("announcement", ev => {
-        try {
-          const payload = JSON.parse(ev.data || "{}");
-          const item = payload.item;
-          if (!item || (item.id && this._seenAnnIds.has(item.id))) return;
-          if (item.id) this._seenAnnIds.add(item.id);
-          this.showNotificationAlert(item);
-        } catch {}
-      });
-      es.addEventListener("assignment", ev => {
-        try {
-          const payload = JSON.parse(ev.data || "{}");
-          const item = payload.item;
-          if (!item || (item.id && this._seenAsgnIds.has(item.id))) return;
-          if (item.id) this._seenAsgnIds.add(item.id);
-          this.showAssignmentAlert(item);
-        } catch {}
-      });
-      es.onerror = () => {};
-      this._sse = es;
-    } catch {}
+    const connectSse = async () => {
+      if (!this.getToken() || this._sse) return;
+      try {
+        const tRes = await this.api("/api/portal/sse-ticket", { method: "POST" });
+        const ticket = tRes && tRes.ticket;
+        if (!ticket || !this.getToken()) return;
+        const es = new EventSource(`/api/portal/events?ticket=${encodeURIComponent(ticket)}`);
+        es.addEventListener("announcement", ev => {
+          try {
+            const payload = JSON.parse(ev.data || "{}");
+            const item = payload.item;
+            if (!item || (item.id && this._seenAnnIds.has(item.id))) return;
+            if (item.id) this._seenAnnIds.add(item.id);
+            this.showNotificationAlert(item);
+          } catch {}
+        });
+        es.addEventListener("assignment", ev => {
+          try {
+            const payload = JSON.parse(ev.data || "{}");
+            const item = payload.item;
+            if (!item || (item.id && this._seenAsgnIds.has(item.id))) return;
+            if (item.id) this._seenAsgnIds.add(item.id);
+            this.showAssignmentAlert(item);
+          } catch {}
+        });
+        es.onerror = () => {
+          try { es.close(); } catch {}
+          if (this._sse === es) this._sse = null;
+          if (this._sseRetryTimer) clearTimeout(this._sseRetryTimer);
+          if (this.getToken()) {
+            this._sseRetryTimer = setTimeout(connectSse, 6000);
+          }
+        };
+        this._sse = es;
+      } catch {}
+    };
+    connectSse();
 
     if (!this._pollTimer) {
       this._pollTimer = setInterval(async () => {

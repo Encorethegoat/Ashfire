@@ -103,7 +103,7 @@
             const isMe = h.prn === myPrn;
             const bg = i === 0 ? "card-yellow" : (i === 1 ? "card-pink" : (i === 2 ? "card-mint" : ""));
             return `
-              <div class="bento-card lb-card ${bg}" onclick="window.location.href='/profile?prn=${encodeURIComponent(h.prn)}'">
+              <div class="bento-card lb-card ${bg}" data-prn="${Portal.escapeHtml(h.prn)}" onclick="openProfileCard(this)">
                 <div class="lb-main">
                   <span class="display lb-rank">#${i + 1}</span>
                   <img src="${h.avatarUrl}" style="width:44px;height:44px;border-radius:12px;border:2px solid var(--border);object-fit:cover;flex-shrink:0;">
@@ -121,7 +121,7 @@
                 </div>
                 <div class="lb-actions" onclick="event.stopPropagation()">
                   <div class="tag orange" style="font-size:13.5px;padding:6px 12px;">${h.credits || 0} pts</div>
-                  ${isAdmin && (h.credits || 0) > 0 ? `<button class="btn btn-danger btn-sm" onclick="adminResetHelper('${Portal.escapeHtml(h.prn)}', '${Portal.escapeHtml(h.name)}')">Reset</button>` : ""}
+                  ${isAdmin && (h.credits || 0) > 0 ? `<button class="btn btn-danger btn-sm" data-prn="${Portal.escapeHtml(h.prn)}" data-name="${Portal.escapeHtml(h.name)}" onclick="adminResetHelper(this.dataset.prn, this.dataset.name)">Reset</button>` : ""}
                 </div>
               </div>`;
           }).join("")
@@ -161,7 +161,7 @@
           const isMe = r.prn === myPrn;
           const bg = isMe ? "card-cyan" : "";
           return `
-            <div class="bento-card lb-card ${bg}" onclick="window.location.href='/profile?prn=${encodeURIComponent(r.prn)}'">
+            <div class="bento-card lb-card ${bg}" data-prn="${Portal.escapeHtml(r.prn)}" onclick="openProfileCard(this)">
               <div class="lb-main">
                 <span class="display lb-rank">#${i + 1}</span>
                 <img src="${r.avatar}" style="width:44px;height:44px;border-radius:12px;border:2px solid var(--border);object-fit:cover;flex-shrink:0;">
@@ -182,6 +182,8 @@
         }).join("")
       : `<div class="bento-card" style="color:var(--muted);">No student records synced yet.</div>`;
   }
+
+  function openProfileCard(el) { if (el?.dataset?.prn) window.location.href = '/profile?prn=' + encodeURIComponent(el.dataset.prn); }
 
   async function adminResetHelper(prn, name) {
     if (!confirm(`Reset Helper Credits for ${name} (${prn}) to 0?`)) return;
