@@ -2617,10 +2617,12 @@ def _build_profile_payload(target_prn: str, viewer: Dict[str, Any]) -> Dict[str,
     user_notes = [
         {
             "id": n["id"],
+            "section": normalize_section(n.get("section") or "I"),
             "title": n.get("title") or "Shared Note",
             "subject": n.get("subject") or "General",
             "category": n.get("category") or "Notes",
             "fileName": n.get("fileName") or "file",
+            "fileSize": n.get("fileSize") or 0,
             "downloadCount": len(n.get("downloads") or []),
             "createdAt": n.get("createdAt") or "",
         }
@@ -2930,11 +2932,21 @@ def list_shared_notes(
     section: Optional[str] = Query(default=None),
     user: Dict[str, Any] = Depends(require_user),
 ):
-    eff_sec = _effective_section(user, section)
+    req_sec = (section or "").strip()
+    if not req_sec or req_sec.upper() == "ALL":
+        eff_sec = "ALL"
+    else:
+        eff_sec = normalize_section(req_sec)
+
+    user_sec = normalize_section(user.get("section") or "I")
     notes = _read_json(SHARED_NOTES_FILE, [])
-    _, helper_by_prn = compute_helper_rankings(None if eff_sec == "ALL" else eff_sec)
+    _, helper_by_prn = compute_helper_rankings(None)
     my_prn = str(user["prn"]).strip()
-    is_mod = user["role"] in ("cr", "admin")
+
+    section_counts: Dict[str, int] = {}
+    for n_all in notes:
+        sn = normalize_section(n_all.get("section") or "I")
+        section_counts[sn] = section_counts.get(sn, 0) + 1
 
     result = []
     for n in notes:
@@ -2945,6 +2957,7 @@ def list_shared_notes(
         h = helper_by_prn.get(up_prn, {})
         dls = n.get("downloads") or []
         is_owner = (up_prn == my_prn)
+        is_sec_mod = (user["role"] == "admin") or (user["role"] == "cr" and n_sec == user_sec)
         already_dl = any(str(d.get("prn") or "").strip() == my_prn for d in dls)
         result.append({
             "id": n["id"],
@@ -2963,13 +2976,16 @@ def list_shared_notes(
             "createdAt": n.get("createdAt") or "",
             "downloadCount": len(dls),
             "isOwner": is_owner,
-            "canDelete": is_owner or is_mod,
+            "canDelete": is_owner or is_sec_mod,
             "alreadyDownloaded": already_dl,
-            "downloaders": dls if (is_owner or is_mod) else [],
+            "downloaders": dls if (is_owner or is_sec_mod) else [],
         })
     return {
         "section": eff_sec,
-        "sections": load_whitelist().get("sections", []) if user["role"] == "admin" else [user["section"]],
+        "userSection": user_sec,
+        "sections": load_whitelist().get("sections", []),
+        "sectionCounts": section_counts,
+        "totalAll": len(notes),
         "subjects": DEFAULT_SUBJECTS,
         "notes": result,
     }
@@ -3046,9 +3062,7 @@ def download_shared_note(
     if not target:
         raise HTTPException(status_code=404, detail="Shared file not found.")
 
-    n_sec = normalize_section(target.get("section") or "I")
-    if user["role"] != "admin" and n_sec != normalize_section(user["section"]):
-        raise HTTPException(status_code=403, detail="You can only download notes from your own section.")
+    # All signed-in students across sections can download any uploaded note
 
     drive_url = str(target.get("driveDownloadUrl") or "").strip()
     if not drive_url and target.get("driveFileId"):
@@ -3342,14 +3356,86 @@ def remove_from_whitelist(key: str, user: Dict[str, Any] = Depends(require_admin
 
 @app.get("/api/admin/overview")
 def admin_overview(user: Dict[str, Any] = Depends(require_admin)):
+    _ensure_portal_sessions_loaded()
     wl_data = load_whitelist()
     wl = wl_data.get("students", [])
     sections = wl_data.get("sections", [])
     lb = _read_json(LEADERBOARD_FILE, {})
+    auth_db = _read_json(PORTAL_AUTH_FILE, {})
+    sync_cache = _read_json(SYNC_CACHE_FILE, {})
     anns = _read_json(ANNOUNCEMENTS_FILE, [])
     asgns = _read_json(CR_ASSIGNMENTS_FILE, [])
     sec_crs = load_section_crs()
     helpers, helper_by_prn = compute_helper_rankings(None)
+
+    now_t = time.time()
+    active_devices_by_prn: Dict[str, int] = {}
+    for s_obj in _PORTAL_SESSIONS.values():
+        if float(s_obj.get("expires", 0) or 0) > now_t:
+            p_key = str(s_obj.get("prn") or "").strip()
+            if p_key:
+                active_devices_by_prn[p_key] = active_devices_by_prn.get(p_key, 0) + 1
+
+    wl_by_prn = {str(s.get("prn") or "").strip(): s for s in wl if s.get("prn")}
+
+    # Merge PRNs from leaderboard_cache, portal_auth, sync_cache, and active sessions
+    synced_prns = set()
+    for d in (lb, auth_db, sync_cache):
+        if isinstance(d, dict):
+            for k in d.keys():
+                ks = str(k or "").strip()
+                if ks and ks != "-":
+                    synced_prns.add(ks)
+    synced_prns.update(active_devices_by_prn.keys())
+
+    synced_list: List[Dict[str, Any]] = []
+    for prn in synced_prns:
+        lb_e = lb.get(prn, {}) if isinstance(lb, dict) else {}
+        au_e = auth_db.get(prn, {}) if isinstance(auth_db, dict) else {}
+        sc_e = sync_cache.get(prn, {}) if isinstance(sync_cache, dict) else {}
+        wl_e = wl_by_prn.get(prn, {})
+
+        sec = normalize_section(
+            wl_e.get("section") or lb_e.get("section") or au_e.get("section")
+            or (sc_e.get("profile") or {}).get("section") or "I"
+        )
+        raw_name = (
+            lb_e.get("name") or (sc_e.get("profile") or {}).get("name")
+            or au_e.get("name") or wl_e.get("name") or prn
+        )
+        disp_name = _resolve_display_name(raw_name, prn, wl_e.get("email", ""))
+        ov = sc_e.get("overall") or {}
+        att_pct = float(lb_e.get("attendancePct", ov.get("current_pct", 0)) or 0)
+        present = int(lb_e.get("present", ov.get("present", 0)) or 0)
+        conducted = int(lb_e.get("conducted", ov.get("conducted", 0)) or 0)
+        marks_obt = float(lb_e.get("marksObtained", ov.get("marksObtained", 0)) or 0)
+        marks_max = float(lb_e.get("marksMax", ov.get("marksEvaluatedMax") or ov.get("marksMax") or 0) or 0)
+        marks_pct = float(lb_e.get("marksPct", (round((marks_obt / marks_max) * 100.0, 2) if marks_max > 0 else 0.0)) or 0)
+        upd_ms = int(lb_e.get("updatedAt") or sc_e.get("syncedAtMs") or 0)
+        upd_label = str(lb_e.get("updatedLabel") or sc_e.get("syncedAt") or au_e.get("updatedAt") or "Synced")
+        courses_cnt = len(lb_e.get("subjects") or sc_e.get("courses") or [])
+
+        synced_list.append({
+            "prn": prn,
+            "rollNo": str(wl_e.get("rollNo") or lb_e.get("rollNo") or au_e.get("rollNo") or ""),
+            "email": str(wl_e.get("email") or au_e.get("email") or ""),
+            "section": sec,
+            "name": disp_name,
+            "avatarUrl": _avatar_ref(prn, lb_e.get("avatarUrl") or ""),
+            "attendancePct": round(att_pct, 2),
+            "present": present,
+            "conducted": conducted,
+            "marksObtained": round(marks_obt, 2),
+            "marksMax": round(marks_max, 2),
+            "marksPct": round(marks_pct, 2),
+            "coursesCount": courses_cnt,
+            "activeDevices": active_devices_by_prn.get(prn, 0),
+            "hasSteadyAuth": prn in auth_db if isinstance(auth_db, dict) else False,
+            "updatedAt": upd_ms,
+            "updatedLabel": upd_label,
+        })
+
+    synced_list.sort(key=lambda x: (x["updatedAt"], x["activeDevices"], x["name"].lower()), reverse=True)
 
     cr_prns_set = set()
     cr_emails_set = set()
@@ -3366,6 +3452,8 @@ def admin_overview(user: Dict[str, Any] = Depends(require_admin)):
             "section": normalize_section(s.get("section") or "I"),
             "helperCredits": int(helper_by_prn.get(str(s.get("prn") or "").strip(), {}).get("credits", 0)),
             "bioTitle": helper_by_prn.get(str(s.get("prn") or "").strip(), {}).get("bioTitle", ""),
+            "isSynced": str(s.get("prn") or "").strip() in synced_prns,
+            "activeDevices": active_devices_by_prn.get(str(s.get("prn") or "").strip(), 0),
             "isCr": (str(s.get("prn") or "").strip() in cr_prns_set) or (str(s.get("email") or "").strip().lower() in cr_emails_set),
         }
         for s in wl
@@ -3375,12 +3463,13 @@ def admin_overview(user: Dict[str, Any] = Depends(require_admin)):
         "sectionsCount": len(sections),
         "sections": sections,
         "sectionCrs": sec_crs,
-        "syncedStudentsCount": len(lb),
+        "syncedStudentsCount": len(synced_list),
+        "activeSessionsCount": sum(active_devices_by_prn.values()),
         "announcementsCount": len(anns),
         "crAssignmentsCount": len(asgns),
         "students": students_enriched,
         "helpers": helpers,
-        "syncedStudents": list(lb.values()),
+        "syncedStudents": synced_list,
         "announcements": anns,
         "crAssignments": asgns,
     }

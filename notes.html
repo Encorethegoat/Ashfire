@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#121216">
+<meta name="theme-color" content="#070709">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Shared Notes — AshFire</title>
 <link rel="icon" type="image/png" href="/favicon.png">
@@ -18,7 +18,7 @@
     <div class="topbar">
       <div class="topbar-brand"><a href="/dashboard"><img src="/logo.png" alt="AshFire" class="brand-logo"></a><div>
         <h2>Shared Notes</h2>
-        <div class="mono" style="font-size:11.5px;color:var(--muted);font-weight:700;">Section study materials. Contributors earn 5 credits per unique download.</div></div>
+        <div class="mono" style="font-size:11.5px;color:var(--muted);font-weight:700;">All student uploads across classes. Contributors earn 5 credits per unique download.</div></div>
       </div>
       <div class="topbar-actions">
         <a href="/leaderboard?tab=helper" class="btn btn-orange btn-sm">Helper Rankings</a>
@@ -44,15 +44,26 @@
         <input id="nFile" type="file" required style="padding:8px;">
         <input id="nDesc" placeholder="Description (optional)" style="grid-column:1 / -1;">
         <div style="grid-column:1 / -1;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-          <span class="mono" style="font-size:11px;font-weight:800;">Maximum file size: 10 MB</span>
+          <span class="mono" style="font-size:11px;font-weight:800;">Maximum file size: 10 MB · Visible to all students</span>
           <button id="uploadBtn" type="submit" class="btn btn-mint">Upload File</button>
         </div>
       </form>
     </div>
 
+    <!-- Quick Mode Subrow (All Classes vs My Section) -->
+    <div class="subrow-bar" id="notesModeBar">
+      <button type="button" class="subrow-btn active" id="btnAllNotes" onclick="selectNotesSection('ALL')">
+        All Classes <span class="subrow-pill" id="cntAllNotes">0</span>
+      </button>
+      <button type="button" class="subrow-btn" id="btnMySecNotes" onclick="selectNotesSection(userSection)">
+        My Section <span class="subrow-pill" id="cntMySecNotes">0</span>
+      </button>
+    </div>
+
     <!-- Filter Bar -->
     <div class="bento-card filter-bar" style="margin-bottom:16px;">
-      <input id="searchNotes" placeholder="Search title, subject, or uploader" oninput="renderNotes()">
+      <input id="searchNotes" placeholder="Search title, subject, section, or uploader" oninput="renderNotes()">
+      <select id="secFilter" onchange="selectNotesSection(this.value)" style="max-width:210px;"></select>
       <select id="catFilter" onchange="renderNotes()">
         <option value="ALL">All Categories</option>
         <option value="Notes">Notes</option>
@@ -69,15 +80,52 @@
 <script>
   const state = Portal.requireAuth();
   let allNotes = [];
+  let userSection = Portal.getSection() || "I";
+  let currentSection = "ALL";
+  let sectionsInitialized = false;
+
   if (state) {
     Portal.mountMobileDock("notes");
-    loadNotes();
+    const initQ = new URLSearchParams(window.location.search).get("q");
+    if (initQ) document.getElementById("searchNotes").value = initQ;
+    loadNotes("ALL");
   }
 
-  async function loadNotes() {
+  function selectNotesSection(sec) {
+    if (!sec) return;
+    currentSection = sec;
+    const sel = document.getElementById("secFilter");
+    if (sel && sel.value !== sec) sel.value = sec;
+    document.getElementById("btnAllNotes").classList.toggle("active", sec === "ALL");
+    document.getElementById("btnMySecNotes").classList.toggle("active", sec === userSection);
+    loadNotes(sec);
+  }
+
+  async function loadNotes(sec = currentSection) {
     try {
-      const res = await Portal.api("/api/notes");
+      const qs = sec ? `?section=${encodeURIComponent(sec)}` : "?section=ALL";
+      const res = await Portal.api("/api/notes" + qs);
       allNotes = res.notes || [];
+      userSection = res.userSection || userSection;
+      currentSection = res.section || "ALL";
+      const counts = res.sectionCounts || {};
+      const sections = res.sections || [];
+
+      document.getElementById("cntAllNotes").textContent = res.totalAll || allNotes.length;
+      document.getElementById("cntMySecNotes").textContent = counts[userSection] || 0;
+      document.getElementById("btnAllNotes").classList.toggle("active", currentSection === "ALL");
+      document.getElementById("btnMySecNotes").classList.toggle("active", currentSection === userSection);
+
+      const sel = document.getElementById("secFilter");
+      if (sel && (!sectionsInitialized || sections.length)) {
+        const ordered = [userSection, ...sections.filter(s => s !== userSection)];
+        sel.innerHTML =
+          `<option value="ALL">All Classes (${res.totalAll || 0})</option>` +
+          ordered.map(s => `<option value="${Portal.escapeHtml(s)}">${s === userSection ? 'My Section · ' : ''}Section ${Portal.escapeHtml(s)} (${counts[s] || 0})</option>`).join("");
+        sel.value = currentSection;
+        sectionsInitialized = true;
+      }
+
       const dl = document.getElementById("subjectSuggestions");
       if (dl && !dl.children.length && (res.subjects || []).length) {
         dl.innerHTML = res.subjects.map(s => `<option value="${Portal.escapeHtml(s.code)} — ${Portal.escapeHtml(s.name)}">`).join("");
@@ -104,6 +152,7 @@
       return (
         (n.title || "").toLowerCase().includes(q) ||
         (n.subject || "").toLowerCase().includes(q) ||
+        (n.section || "").toLowerCase().includes(q) ||
         (n.uploaderName || "").toLowerCase().includes(q) ||
         (n.uploaderPrn || "").toLowerCase().includes(q) ||
         (n.fileName || "").toLowerCase().includes(q)
@@ -130,42 +179,46 @@
               </div>`
             : "";
 
+          const profileHref = `/profile?prn=${encodeURIComponent(n.uploaderPrn)}`;
           return `
-            <div class="bento-card">
-              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">
-                <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
-                  <img src="${n.uploaderAvatar}" style="width:44px;height:44px;border-radius:12px;border:2px solid var(--border);object-fit:cover;flex-shrink:0;">
-                  <div style="min-width:0;flex:1;">
-                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                      <strong style="font-size:15.5px;">${Portal.escapeHtml(n.title)}</strong>
-                      <span class="tag">${Portal.escapeHtml(n.category)}</span>
-                      <span class="tag neutral">${Portal.escapeHtml(n.subject)}</span>
-                    </div>
-                    <div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:4px;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                      <span>By <strong>${Portal.escapeHtml(n.uploaderName)}</strong> (${Portal.escapeHtml(n.uploaderPrn)})</span>
-                      ${Portal.bioBadgeHtml(n.uploaderBioTitle)}
-                      <span>· ${Portal.escapeHtml(n.createdAt)}</span>
-                    </div>
+            <div class="bento-card note-card">
+              <div class="note-card-top">
+                <a href="${profileHref}" style="flex-shrink:0;">
+                  <img src="${n.uploaderAvatar}" style="width:46px;height:46px;border-radius:12px;border:2px solid var(--border);object-fit:cover;display:block;">
+                </a>
+                <div class="note-card-info">
+                  <div class="note-title">${Portal.escapeHtml(n.title)}</div>
+                  <div class="note-tags-row">
+                    <span class="tag">${Portal.escapeHtml(n.category)}</span>
+                    <span class="tag yellow">SEC ${Portal.escapeHtml(n.section || "I")}</span>
+                    <span class="tag neutral">${Portal.escapeHtml(n.subject)}</span>
+                  </div>
+                  <div class="mono note-uploader-row">
+                    <span>By <a href="${profileHref}" style="text-decoration:underline;font-weight:800;color:var(--text);">${Portal.escapeHtml(n.uploaderName)}</a> (${Portal.escapeHtml(n.uploaderPrn)})</span>
+                    ${Portal.bioBadgeHtml(n.uploaderBioTitle)}
+                    <span>· ${Portal.escapeHtml(n.createdAt)}</span>
                   </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                  ${n.isOwner || (n.downloaders && n.downloaders.length)
-                    ? `<button class="btn btn-cyan btn-sm" onclick="toggleDownloaders(${idx})">Downloads (${n.downloadCount})</button>`
-                    : `<span class="tag safe">${n.downloadCount} downloads</span>`}
-                  <button class="btn btn-mint btn-sm" onclick="downloadNote('${n.id}', '${Portal.escapeHtml(n.fileName)}', this)">
-                    Download
-                  </button>
-                  ${n.canDelete ? `<button class="btn btn-danger btn-sm" onclick="deleteNote('${n.id}')">Delete</button>` : ""}
-                </div>
               </div>
-              <div class="mono" style="font-size:11.5px;margin-top:10px;padding:8px 10px;background:var(--bg);border:2px solid var(--border);border-radius:10px;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-                <span>${Portal.escapeHtml(n.fileName)} ${n.fileSize ? '(' + formatSize(n.fileSize) + ')' : ''}</span>
-                <span>${Portal.escapeHtml(n.notes || '')}</span>
+
+              <div class="mono note-file-strip">
+                <span style="font-weight:700;">${Portal.escapeHtml(n.fileName)} ${n.fileSize ? '(' + formatSize(n.fileSize) + ')' : ''}</span>
+                ${n.notes ? `<span style="color:var(--muted);">${Portal.escapeHtml(n.notes)}</span>` : ""}
+              </div>
+
+              <div class="note-actions-bar">
+                ${n.isOwner || (n.downloaders && n.downloaders.length)
+                  ? `<button class="btn btn-cyan btn-sm" onclick="toggleDownloaders(${idx})">Downloads (${n.downloadCount})</button>`
+                  : `<span class="tag safe">${n.downloadCount} downloads</span>`}
+                <button class="btn btn-mint btn-sm" onclick="downloadNote('${n.id}', '${Portal.escapeHtml(n.fileName)}', this)">
+                  Download
+                </button>
+                ${n.canDelete ? `<button class="btn btn-danger btn-sm" onclick="deleteNote('${n.id}')">Delete</button>` : ""}
               </div>
               ${dlListHtml}
             </div>`;
         }).join("")
-      : `<div class="bento-card" style="text-align:center;color:var(--muted);font-weight:700;">No documents uploaded for this section.</div>`;
+      : `<div class="bento-card" style="text-align:center;color:var(--muted);font-weight:700;">No documents uploaded yet for this filter.</div>`;
   }
 
   function toggleDownloaders(idx) {
@@ -208,7 +261,7 @@
         }
       });
       e.target.reset();
-      await loadNotes();
+      await loadNotes(currentSection);
     } catch (ex) {
       alert(ex.message);
     } finally {
@@ -235,7 +288,7 @@
         if (data.driveUrl) {
           window.open(data.driveUrl, "_blank", "noopener");
         }
-        if (data.awarded) loadNotes();
+        if (data.awarded) loadNotes(currentSection);
       } else {
         const awarded = r.headers.get("X-Helper-Credit-Awarded") === "5";
         const blob = await r.blob();
@@ -244,7 +297,7 @@
         a.download = fileName || "note";
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-        if (awarded) loadNotes();
+        if (awarded) loadNotes(currentSection);
       }
     } catch (ex) {
       alert(ex.message);
@@ -257,7 +310,7 @@
   async function deleteNote(id) {
     if (!confirm("Delete this file?")) return;
     await Portal.api(`/api/notes/${encodeURIComponent(id)}`, { method: "DELETE" });
-    loadNotes();
+    loadNotes(currentSection);
   }
 </script>
 </body>
