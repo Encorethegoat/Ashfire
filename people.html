@@ -75,6 +75,7 @@
   }
 
   async function loadPeople(sec) {
+    document.getElementById("peopleContainer").innerHTML = `<div class="cards-grid">${Portal.skeletonHtml(6)}</div>`;
     try {
       const qs = sec ? `?section=${encodeURIComponent(sec)}` : "";
       const res = await Portal.api("/api/portal/people" + qs);

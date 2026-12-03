@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#121216">
+<meta name="theme-color" content="#070709">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Leaderboard — AshFire</title>
 <link rel="icon" type="image/png" href="/favicon.png">
@@ -65,6 +65,7 @@
   }
 
   async function loadLeaderboard() {
+    document.getElementById("boardList").innerHTML = Portal.skeletonHtml(4);
     const secSel = document.getElementById("adminSecSel");
     const qs = isAdmin && secSel.value ? `?section=${encodeURIComponent(secSel.value)}` : "";
     const res = await Portal.api("/api/portal/leaderboard" + qs);
@@ -186,9 +187,15 @@
   function openProfileCard(el) { if (el?.dataset?.prn) window.location.href = '/profile?prn=' + encodeURIComponent(el.dataset.prn); }
 
   async function adminResetHelper(prn, name) {
-    if (!confirm(`Reset Helper Credits for ${name} (${prn}) to 0?`)) return;
-    await Portal.api(`/api/admin/credits/reset/${encodeURIComponent(prn)}`, { method: "POST" });
-    loadLeaderboard();
+    const ok = await Portal.confirm(`Reset Helper Credits for ${name} (${prn}) to 0?`, { title: "Reset Helper Credits", confirmText: "Reset", danger: true });
+    if (!ok) return;
+    try {
+      await Portal.api(`/api/admin/credits/reset/${encodeURIComponent(prn)}`, { method: "POST" });
+      Portal.toast(`Helper credits reset for ${name}.`, "success");
+      loadLeaderboard();
+    } catch (ex) {
+      Portal.toast(ex.message || "Could not reset credits.", "error");
+    }
   }
 </script>
 </body>

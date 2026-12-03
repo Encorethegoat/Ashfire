@@ -438,7 +438,7 @@
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 5000);
     } catch (e) {
-      alert(e.message);
+      Portal.toast(e.message || "Request failed.", "error", 4500);
     } finally {
       btn.disabled = false;
       btn.textContent = prev;
@@ -484,7 +484,7 @@
       box.dataset.loaded = "1";
       box.style.display = "block";
     } catch (e) {
-      alert(e.message);
+      Portal.toast(e.message || "Request failed.", "error", 4500);
     } finally {
       btn.disabled = false;
       btn.textContent = "Files";
@@ -516,7 +516,7 @@
       box.dataset.loaded = "1";
       box.style.display = "block";
     } catch (e) {
-      alert(e.message);
+      Portal.toast(e.message || "Request failed.", "error", 4500);
     } finally {
       btn.disabled = false;
       btn.textContent = "Files";

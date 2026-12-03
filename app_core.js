@@ -2,6 +2,8 @@
 (function initThemeEarly() {
   const saved = localStorage.getItem("af_theme") || "dark";
   document.documentElement.setAttribute("data-theme", saved);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute("content", saved === "dark" ? "#070709" : "#f6ebd8");
 })();
 
 if ("serviceWorker" in navigator) {
@@ -43,6 +45,10 @@ const Portal = {
     if (meta) meta.setAttribute("content", m === "dark" ? "#070709" : "#f6ebd8");
     document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
       btn.textContent = m === "dark" ? "Light Theme" : "Dark Theme";
+    });
+    document.querySelectorAll("[data-theme-icon]").forEach(btn => {
+      btn.textContent = m === "dark" ? "☀ Light" : "☾ Dark";
+      btn.setAttribute("aria-label", m === "dark" ? "Switch to Light Theme" : "Switch to Dark Theme");
     });
   },
 
@@ -145,8 +151,87 @@ const Portal = {
 
 
 
+
+  toast(message, type = "info", durationMs = 3600) {
+    let stack = document.getElementById("afToastStack");
+    if (!stack) {
+      stack = document.createElement("div");
+      stack.id = "afToastStack";
+      stack.className = "af-toast-stack";
+      document.body.appendChild(stack);
+    }
+    const toast = document.createElement("div");
+    const cls = ["success", "error", "warn", "info"].includes(type) ? type : "info";
+    const labelMap = { success: "DONE", error: "ERROR", warn: "NOTICE", info: "ASHFIRE" };
+    toast.className = `af-toast toast-${cls}`;
+    toast.setAttribute("role", "status");
+    toast.innerHTML = `
+      <div style="min-width:0;flex:1;">
+        <div class="mono" style="font-size:10px;font-weight:800;letter-spacing:0.4px;">${labelMap[cls]}</div>
+        <div style="font-size:13px;font-weight:700;margin-top:2px;line-height:1.35;word-break:break-word;">${this.escapeHtml(message)}</div>
+      </div>
+      <span class="mono" style="font-size:13px;font-weight:800;line-height:1;opacity:0.75;">×</span>
+    `;
+    toast.onclick = () => toast.remove();
+    stack.appendChild(toast);
+    setTimeout(() => { if (toast.parentNode) toast.remove(); }, durationMs);
+  },
+
+  confirm(message, opts = {}) {
+    return new Promise(resolve => {
+      const existing = document.getElementById("afConfirmModal");
+      if (existing) existing.remove();
+
+      const title = opts.title || "Confirm Action";
+      const confirmText = opts.confirmText || "Confirm";
+      const cancelText = opts.cancelText || "Cancel";
+      const btnCls = opts.danger === false ? "btn-mint" : "btn-danger";
+
+      const wrap = document.createElement("div");
+      wrap.id = "afConfirmModal";
+      wrap.className = "af-modal-backdrop";
+      wrap.innerHTML = `
+        <div class="af-modal-card" role="dialog" aria-modal="true">
+          <h3 style="font-size:16px;">${this.escapeHtml(title)}</h3>
+          <p style="font-size:13.5px;color:var(--muted);margin-top:8px;line-height:1.45;font-weight:600;word-break:break-word;">${this.escapeHtml(message)}</p>
+          <div style="display:flex;gap:8px;margin-top:16px;justify-content:flex-end;flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost btn-sm" id="afConfCancel">${this.escapeHtml(cancelText)}</button>
+            <button type="button" class="btn ${btnCls} btn-sm" id="afConfOk">${this.escapeHtml(confirmText)}</button>
+          </div>
+        </div>
+      `;
+      document.body.appendChild(wrap);
+
+      const finish = (val) => {
+        document.removeEventListener("keydown", onKey);
+        wrap.remove();
+        resolve(val);
+      };
+      const onKey = (ev) => {
+        if (ev.key === "Escape") finish(false);
+      };
+      document.addEventListener("keydown", onKey);
+      wrap.addEventListener("click", (ev) => { if (ev.target === wrap) finish(false); });
+      wrap.querySelector("#afConfCancel").onclick = () => finish(false);
+      const okBtn = wrap.querySelector("#afConfOk");
+      okBtn.onclick = () => finish(true);
+      okBtn.focus();
+    });
+  },
+
+  skeletonHtml(count = 3) {
+    return Array.from({ length: count }, () => `
+      <div class="bento-card skeleton-card">
+        <div class="skeleton-line lg"></div>
+        <div class="skeleton-line md"></div>
+        <div class="skeleton-line sm"></div>
+      </div>
+    `).join("");
+  },
+
   async logoutAllDevices(btnEl = null) {
-    if (!confirm("Sign out AshFire on ALL logged-in devices (including lab PCs and other phones)?")) return;
+    const ok = await this.confirm("Sign out AshFire on ALL logged-in devices (including lab PCs and other phones)?", { title: "Sign Out All Devices", confirmText: "Sign Out All", danger: true });
+    if (!ok) return;
     if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Signing out..."; }
     try {
       await this.api("/api/portal/logout-all", { method: "POST" });
@@ -300,7 +385,7 @@ const Portal = {
       this.saveSession(res);
       window.location.reload();
     } catch (e) {
-      alert(e.message);
+      this.toast(e.message || "Sync failed.", "error", 5500);
       if (btnEl) { btnEl.disabled = false; btnEl.textContent = prev || "Sync"; }
     }
   },
@@ -343,14 +428,14 @@ const Portal = {
 
   async enableNotifications(btnEl = null) {
     if (!("Notification" in window)) {
-      alert("Notifications are not supported in this browser.");
+      this.toast("Notifications are not supported in this browser.", "warn");
       return;
     }
     if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Enabling..."; }
     try {
       const perm = await Notification.requestPermission();
       if (perm !== "granted") {
-        alert("Notification permission was denied. Enable it in browser site settings.");
+        this.toast("Notification permission was denied. Enable it in browser site settings.", "warn", 5000);
         return;
       }
       try {
@@ -380,7 +465,7 @@ const Portal = {
       });
       this._updateNotifButtons();
     } catch (e) {
-      alert(e.message || "Could not enable notifications.");
+      this.toast(e.message || "Could not enable notifications.", "error");
     } finally {
       if (btnEl) btnEl.disabled = false;
       this._updateNotifButtons();
@@ -571,7 +656,7 @@ const Portal = {
 
   openInstallPopup(manual = true) {
     if (this.isStandalone()) {
-      if (manual) alert("AshFire is already installed on your device.");
+      if (manual) this.toast("AshFire is already installed on your device.", "info");
       return;
     }
     const existing = document.getElementById("afInstallModal");

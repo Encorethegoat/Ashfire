@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#121216">
+<meta name="theme-color" content="#070709">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Profile — AshFire</title>
 <link rel="icon" type="image/png" href="/favicon.png">
@@ -327,7 +327,7 @@
     const box = document.getElementById("widgetUrlBox");
     box.select();
     navigator.clipboard?.writeText(box.value);
-    alert("Widget feed URL copied.");
+    Portal.toast("Widget feed URL copied.", "success");
   }
 
   async function saveProfile(e) {
@@ -350,7 +350,7 @@
       msg.textContent = "Profile updated.";
       msg.style.display = "block";
     } catch (ex) {
-      alert(ex.message);
+      Portal.toast(ex.message || "Request failed.", "error");
     } finally {
       btn.disabled = false;
       btn.textContent = "Save Changes";
@@ -387,7 +387,7 @@
         if (awarded) loadProfile();
       }
     } catch (ex) {
-      alert(ex.message);
+      Portal.toast(ex.message || "Request failed.", "error");
     } finally {
       btn.disabled = false;
       btn.textContent = prev;
@@ -395,7 +395,8 @@
   }
 
   async function rotateWidgetUrl(btn) {
-    if (!confirm("Generate a new widget URL? Any old widget link will stop working immediately.")) return;
+    const ok = await Portal.confirm("Generate a new widget URL? Any old widget link will stop working immediately.", { title: "Rotate Widget Link", confirmText: "Rotate", danger: true });
+    if (!ok) return;
     const prev = btn.textContent;
     btn.disabled = true;
     btn.textContent = "Rotating...";
@@ -404,9 +405,10 @@
       if (res && res.endpointPath) {
         document.getElementById("widgetUrlBox").value = window.location.origin + res.endpointPath;
       }
+      Portal.toast("New widget link generated.", "success");
       await loadWidgetPreview();
     } catch (ex) {
-      alert(ex.message || "Could not rotate widget link.");
+      Portal.toast(ex.message || "Could not rotate widget link.", "error");
     } finally {
       btn.disabled = false;
       btn.textContent = prev;

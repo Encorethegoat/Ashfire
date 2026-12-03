@@ -27,10 +27,9 @@
       <div class="topbar-actions">
         <a id="topCrBtn" href="/cr" class="btn btn-pink btn-sm" style="display:none;background:var(--pink);">CR Panel</a>
         <a id="topAdminBtn" href="/admin" class="btn btn-orange btn-sm" style="display:none;">Admin</a>
-        <a href="/profile" class="btn btn-yellow btn-sm">Profile</a>
-        <a href="/notes" class="btn btn-mint btn-sm">Upload Notes</a>
-        <a href="/people" class="btn btn-cyan btn-sm">Directory</a>
-        <button class="btn btn-ghost btn-sm" onclick="Portal.resync(this)">Sync</button>
+        <a href="/notes" class="btn btn-mint btn-sm hide-on-mobile">Upload Notes</a>
+        <button type="button" class="btn btn-yellow btn-sm" data-theme-icon onclick="Portal.toggleTheme()">☀ Light</button>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="Portal.resync(this)">Sync</button>
       </div>
     </div>
 
@@ -54,9 +53,9 @@
           <div class="mono" style="font-size:11px;font-weight:800;margin-bottom:8px;">ATTENDANCE</div>
           <div class="ring-wrap">
             <svg width="108" height="108" viewBox="0 0 108 108">
-              <circle cx="54" cy="54" r="44" fill="#fff8ec" stroke="#141414" stroke-width="3"/>
-              <circle cx="54" cy="54" r="44" fill="none" stroke="rgba(20,20,20,0.16)" stroke-width="9"/>
-              <circle id="attRing" cx="54" cy="54" r="44" fill="none" stroke="#141414" stroke-width="9"
+              <circle cx="54" cy="54" r="44" class="ring-bg-circle"/>
+              <circle cx="54" cy="54" r="44" class="ring-track-circle"/>
+              <circle id="attRing" cx="54" cy="54" r="44" class="ring-progress-circle"
                 stroke-linecap="round" stroke-dasharray="276.46" stroke-dashoffset="276.46"
                 transform="rotate(-90 54 54)"/>
             </svg>
@@ -71,7 +70,7 @@
         <div class="bento-card desktop-nav-card" style="flex:1;display:flex;flex-direction:column;justify-content:center;">
           <div class="mono" style="font-size:10.5px;font-weight:800;color:var(--muted);margin-bottom:10px;text-align:center;letter-spacing:0.08em;">NAVIGATION</div>
           <div class="nav-links">
-            <a href="/dashboard">Dashboard</a>
+            <a href="/dashboard" class="active">Dashboard</a>
             <a href="/profile">Profile</a>
             <a href="/attendance">Courses</a>
             <a href="/notes">Shared Notes</a>
@@ -86,7 +85,7 @@
 
       <!-- Column 3: Announcements + Upcoming Deadlines (Overdue Removed) -->
       <div class="bento-col">
-        <div class="bento-card" style="flex:1;">
+        <div class="bento-card">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
             <span class="display" style="font-size:14px;">ANNOUNCEMENTS</span>
             <span id="annCount" class="tag yellow">0</span>
@@ -94,7 +93,7 @@
           <div id="annList" style="display:flex;flex-direction:column;gap:10px;max-height:220px;overflow-y:auto;"></div>
         </div>
 
-        <div class="bento-card" style="flex:1;">
+        <div class="bento-card">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
             <span class="display" style="font-size:14px;">UPCOMING DEADLINES</span>
             <a href="/attendance#deadlines" class="mono" style="font-size:11px;font-weight:800;text-decoration:underline;">View all</a>
@@ -107,7 +106,8 @@
       <div class="bento-col">
         <div class="bento-card">
           <div id="calMonth" class="display" style="text-align:center;font-size:14px;margin-bottom:12px;background:var(--yellow);color:#070709;border:2px solid var(--border);border-radius:999px;padding:6px;"></div>
-          <div id="calGrid" class="mono" style="display:grid;grid-template-columns:repeat(7,1fr);gap:6px;text-align:center;font-size:12px;font-weight:700;"></div>
+          <div id="calGrid" class="mono" style="display:grid;grid-template-columns:repeat(7,1fr);gap:5px;text-align:center;font-size:12px;font-weight:700;"></div>
+          <div id="calDetail" class="cal-detail-box" style="display:none;"></div>
         </div>
 
         <div class="bento-card card-orange">
@@ -242,22 +242,82 @@
               </div>
             </div>`).join("")
         : `<div class="mono" style="font-size:12px;font-weight:800;">No upcoming deadlines.</div>`;
+      window._dashAnns = anns;
+      window._dashDeadlines = [...annDeadlines, ...crAsgns, ...pendingSynced];
+      renderCalendar(window._dashAnns, window._dashDeadlines);
     } catch {}
   }
 
-  function renderCalendar() {
+  let _calEventsByDay = {};
+  let _calSelectedDay = null;
+
+  function _collectDayEvent(dateLike, label, kind) {
+    if (!dateLike) return;
+    const d = (typeof dateLike === "number") ? new Date(dateLike) : new Date(String(dateLike));
+    if (isNaN(d.getTime())) return;
+    const now = new Date();
+    if (d.getFullYear() !== now.getFullYear() || d.getMonth() !== now.getMonth()) return;
+    const day = d.getDate();
+    if (!_calEventsByDay[day]) _calEventsByDay[day] = [];
+    if (!_calEventsByDay[day].some(x => x.label === label && x.kind === kind)) {
+      _calEventsByDay[day].push({ label, kind });
+    }
+  }
+
+  function renderCalendar(anns = [], deadlines = []) {
     const now = new Date();
     const months = ["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"];
     document.getElementById("calMonth").textContent = `${months[now.getMonth()]} ${now.getFullYear()}`;
+
+    _calEventsByDay = {};
+    anns.forEach(a => {
+      if (a.eventDateIso) _collectDayEvent(a.eventDateIso + "T12:00:00", a.title, "Notice");
+      if (a.deadlineTs) _collectDayEvent(Number(a.deadlineTs), a.title, "Due");
+    });
+    deadlines.forEach(d => {
+      if (d.dueTs) _collectDayEvent(Number(d.dueTs), `${d.subject}: ${d.title}`, "Due");
+    });
+
     const first = new Date(now.getFullYear(), now.getMonth(), 1).getDay();
     const days = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate();
-    let html = ["S","M","T","W","T","F","S"].map(d => `<span style="color:var(--muted);">${d}</span>`).join("");
+    let html = ["S","M","T","W","T","F","S"].map(d => `<span style="color:var(--muted);padding:2px;">${d}</span>`).join("");
     for (let i = 0; i < first; i++) html += `<span></span>`;
     for (let d = 1; d <= days; d++) {
       const isToday = d === now.getDate();
-      html += `<span style="${isToday ? 'background:var(--pink);color:#070709;border:2px solid var(--border);border-radius:8px;font-weight:800;' : ''}">${d}</span>`;
+      const evs = _calEventsByDay[d] || [];
+      const cls = ["cal-day", isToday ? "is-today" : "", evs.length ? "has-event" : "", _calSelectedDay === d ? "cal-selected" : ""].filter(Boolean).join(" ");
+      if (evs.length) {
+        html += `<button type="button" class="${cls}" title="${Portal.escapeHtml(evs.map(e => e.label).join(' · '))}" onclick="selectCalDay(${d})">${d}</button>`;
+      } else {
+        html += `<span class="${cls}">${d}</span>`;
+      }
     }
     document.getElementById("calGrid").innerHTML = html;
+  }
+
+  function selectCalDay(day) {
+    const box = document.getElementById("calDetail");
+    if (!box) return;
+    if (_calSelectedDay === day) {
+      _calSelectedDay = null;
+      box.style.display = "none";
+      renderCalendar(window._dashAnns || [], window._dashDeadlines || []);
+      return;
+    }
+    _calSelectedDay = day;
+    const evs = _calEventsByDay[day] || [];
+    if (!evs.length) {
+      box.style.display = "none";
+      return;
+    }
+    box.style.display = "flex";
+    box.innerHTML = `<div class="mono" style="font-size:10px;font-weight:800;color:var(--muted);">DAY ${day} SCHEDULE</div>` +
+      evs.map(e => `
+        <div style="display:flex;align-items:center;gap:6px;">
+          <span class="tag ${e.kind === 'Due' ? 'urgent' : 'yellow'}" style="font-size:9px;padding:2px 6px;">${Portal.escapeHtml(e.kind)}</span>
+          <span style="font-weight:700;word-break:break-word;">${Portal.escapeHtml(e.label)}</span>
+        </div>`).join("");
+    renderCalendar(window._dashAnns || [], window._dashDeadlines || []);
   }
 </script>
 </body>

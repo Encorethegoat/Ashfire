@@ -22,6 +22,7 @@
   --shadow: 4px 4px 0px #141414;
   --shadow-sm: 2.5px 2.5px 0px #141414;
   --shadow-lg: 6px 6px 0px #141414;
+  --shadow-color: #141414;
   --radius: 18px;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
@@ -129,6 +130,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   display: grid;
   grid-template-columns: 265px 168px 1fr 275px;
   gap: 16px;
+  align-items: start;
 }
 
 .bento-col {
@@ -158,7 +160,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   padding: 4px 11px;
   border-radius: 999px;
   border: 2px solid var(--border);
-  box-shadow: 2px 2px 0 #141414;
+  box-shadow: 2px 2px 0 var(--shadow-color);
   font-family: 'JetBrains Mono', monospace;
   font-size: 11px;
   font-weight: 800;
@@ -197,7 +199,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   cursor: pointer;
 }
 .pill-btn:hover { transform: translate(-1px, -1px); box-shadow: var(--shadow); }
-.pill-btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 #141414; }
+.pill-btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow-color); }
 
 .bg-cyan   { background: var(--cyan); }
 .bg-pink   { background: var(--pink); }
@@ -221,7 +223,7 @@ button, a, input, select, textarea { touch-action: manipulation; }
   font-size: 12px;
   text-transform: uppercase;
   text-align: center;
-  box-shadow: 2px 2px 0 #141414;
+  box-shadow: 2px 2px 0 var(--shadow-color);
   transition: transform 0.1s ease, background 0.1s ease;
 }
 .nav-links a:hover { background: var(--yellow); transform: translate(-1px, -1px); }
@@ -240,11 +242,11 @@ input, textarea, select {
   font-size: 15px;
   font-weight: 600;
   outline: none;
-  box-shadow: 2px 2px 0 #141414;
+  box-shadow: 2px 2px 0 var(--shadow-color);
 }
 input:focus, textarea:focus, select:focus {
   background: #ffffff;
-  box-shadow: 3px 3px 0 #141414;
+  box-shadow: 3px 3px 0 var(--shadow-color);
 }
 
 .btn {
@@ -268,7 +270,7 @@ input:focus, textarea:focus, select:focus {
   white-space: nowrap;
 }
 .btn:hover { transform: translate(-1px, -1px); box-shadow: var(--shadow); }
-.btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 #141414; }
+.btn:active { transform: translate(2px, 2px); box-shadow: 1px 1px 0 var(--shadow-color); }
 .btn:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
 
 .btn-ghost { background: var(--card); color: var(--ink); }
@@ -291,7 +293,7 @@ input:focus, textarea:focus, select:focus {
   background: var(--cyan);
   color: var(--ink);
   border: 2px solid var(--border);
-  box-shadow: 2px 2px 0 #141414;
+  box-shadow: 2px 2px 0 var(--shadow-color);
   max-width: 100%;
   white-space: normal;
   overflow-wrap: break-word;
@@ -328,7 +330,7 @@ input:focus, textarea:focus, select:focus {
 .tab-btn.active {
   background: var(--orange);
   transform: translate(1px, 1px);
-  box-shadow: 1.5px 1.5px 0 #141414;
+  box-shadow: 1.5px 1.5px 0 var(--shadow-color);
 }
 
 .ring-wrap { position: relative; width: 108px; height: 108px; margin: 0 auto; }
@@ -509,7 +511,7 @@ input:focus, textarea:focus, select:focus {
   .dock-item.active {
     background: var(--yellow);
     border-color: var(--border);
-    box-shadow: 2px 2px 0 #141414;
+    box-shadow: 2px 2px 0 var(--shadow-color);
   }
 
   .filter-bar select, .filter-bar input {
@@ -640,6 +642,7 @@ input:focus, textarea:focus, select:focus {
   --shadow: 5px 5px 0px #f5f0e6;
   --shadow-sm: 3px 3px 0px #f5f0e6;
   --shadow-lg: 7px 7px 0px #f5f0e6;
+  --shadow-color: #f5f0e6;
 }
 
 [data-theme="dark"] body {
@@ -711,7 +714,7 @@ input:focus, textarea:focus, select:focus {
 }
 
 [data-theme="dark"] .ring-val {
-  color: #141414;
+  color: #f5f0e6;
 }
 
 [data-theme="dark"] input,
@@ -944,7 +947,7 @@ input:focus, textarea:focus, select:focus {
   background: var(--yellow);
   color: #070709;
   border-color: var(--border);
-  box-shadow: 2px 2px 0 #141414;
+  box-shadow: 2px 2px 0 var(--shadow-color);
 }
 
 .subrow-pill {
@@ -1250,4 +1253,193 @@ input:focus, textarea:focus, select:focus {
     padding-top: 8px;
     border-top: 2px dashed rgba(128, 128, 128, 0.28);
   }
+}
+
+
+/* =====================================================================
+   v29 UI POLISH: THEME-AWARE RING, ACTIVE NAV, INTERACTIVE CALENDAR,
+   TOASTS, CONFIRM MODAL, SKELETONS & KEYBOARD FOCUS
+   ===================================================================== */
+.ring-bg-circle {
+  fill: var(--card);
+  stroke: var(--border);
+  stroke-width: 3;
+}
+.ring-track-circle {
+  fill: none;
+  stroke: rgba(20, 20, 20, 0.16);
+  stroke-width: 9;
+}
+.ring-progress-circle {
+  fill: none;
+  stroke: #141414;
+  stroke-width: 9;
+  transition: stroke-dashoffset 0.55s ease;
+}
+[data-theme="dark"] .ring-bg-circle {
+  fill: #070709;
+  stroke: var(--mint);
+}
+[data-theme="dark"] .ring-track-circle {
+  stroke: rgba(245, 240, 230, 0.14);
+}
+[data-theme="dark"] .ring-progress-circle {
+  stroke: var(--mint);
+}
+
+.nav-links a.active {
+  background: var(--yellow);
+  color: #070709;
+  border-color: var(--border);
+  box-shadow: 3px 3px 0 var(--shadow-color);
+}
+[data-theme="dark"] .nav-links a.active {
+  background: var(--yellow);
+  color: #070709;
+  border-color: var(--yellow);
+  box-shadow: 3px 3px 0 var(--border);
+}
+
+@media (max-width: 768px) {
+  .hide-on-mobile {
+    display: none !important;
+  }
+}
+
+/* Interactive Calendar Day Cells */
+.cal-day {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: default;
+  padding: 2px;
+}
+.cal-day.has-event {
+  cursor: pointer;
+  border-color: var(--border);
+  background: var(--bg);
+}
+.cal-day.has-event::after {
+  content: "";
+  position: absolute;
+  bottom: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--orange);
+}
+.cal-day.is-today {
+  background: var(--pink);
+  color: #070709;
+  border-color: var(--border);
+  font-weight: 800;
+}
+.cal-day.is-today.has-event::after {
+  background: #070709;
+}
+.cal-day.cal-selected {
+  background: var(--yellow) !important;
+  color: #070709 !important;
+  border-color: var(--border) !important;
+  box-shadow: 2px 2px 0 var(--shadow-color);
+}
+
+.cal-detail-box {
+  margin-top: 10px;
+  padding: 10px;
+  border-radius: 12px;
+  border: 2px solid var(--border);
+  background: var(--bg);
+  font-size: 11.5px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Neo-Brutalist Toast Variants */
+.af-toast {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  animation: afToastIn 0.18s ease-out;
+}
+.af-toast.toast-success { background: var(--mint); color: #070709; }
+.af-toast.toast-error { background: var(--pink); color: #070709; }
+.af-toast.toast-warn { background: var(--orange); color: #070709; }
+.af-toast.toast-info { background: var(--yellow); color: #070709; }
+
+@keyframes afToastIn {
+  from { opacity: 0; transform: translateY(-8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* Accessible Keyboard Focus Rings */
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 3px solid var(--yellow);
+  outline-offset: 2px;
+}
+
+/* Loading Skeleton Placeholders */
+.skeleton-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.skeleton-line {
+  height: 14px;
+  border-radius: 8px;
+  background: linear-gradient(90deg, rgba(140,140,140,0.16) 25%, rgba(140,140,140,0.32) 50%, rgba(140,140,140,0.16) 75%);
+  background-size: 200% 100%;
+  animation: afSkelPulse 1.2s ease-in-out infinite;
+}
+.skeleton-line.lg { height: 22px; width: 55%; }
+.skeleton-line.md { height: 14px; width: 82%; }
+.skeleton-line.sm { height: 11px; width: 42%; }
+
+@keyframes afSkelPulse {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+/* Password Reveal Wrapper on Login */
+.pwd-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.pwd-wrap input {
+  width: 100%;
+  padding-right: 70px;
+}
+.pwd-toggle-btn {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  padding: 5px 10px;
+  min-height: 28px;
+  border-radius: 999px;
+  border: 2px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-family: 'JetBrains Mono', monospace;
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  cursor: pointer;
 }

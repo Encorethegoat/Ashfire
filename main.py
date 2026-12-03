@@ -246,26 +246,33 @@ def _sb_kv_get(key: str) -> Tuple[bool, bool, Any]:
 def _sb_kv_set(key: str, value: Any) -> bool:
     if not _sb_enabled():
         return False
-    try:
-        r = requests.post(
-            f"{SUPABASE_URL}/rest/v1/ashfire_kv",
-            params={"on_conflict": "key"},
-            headers=_sb_headers({
-                "Content-Type": "application/json",
-                "Prefer": "resolution=merge-duplicates,return=minimal",
-            }),
-            json={
-                "key": key,
-                "value": value,
-                "updated_at": datetime.now(IST).isoformat(),
-            },
-            timeout=12,
-        )
-        if r.status_code in (200, 201, 204):
-            return True
-        print(f"[Supabase] KV SET '{key}' failed ({r.status_code}): {r.text[:200]}", flush=True)
-    except Exception as ex:
-        print(f"[Supabase] KV SET '{key}' error: {ex}", flush=True)
+    payload = {
+        "key": key,
+        "value": value,
+        "updated_at": datetime.now(IST).isoformat(),
+    }
+    headers = _sb_headers({
+        "Content-Type": "application/json",
+        "Prefer": "resolution=merge-duplicates,return=minimal",
+    })
+    for attempt in range(3):
+        try:
+            r = requests.post(
+                f"{SUPABASE_URL}/rest/v1/ashfire_kv",
+                params={"on_conflict": "key"},
+                headers=headers,
+                json=payload,
+                timeout=12,
+            )
+            if r.status_code in (200, 201, 204):
+                return True
+            print(f"[Supabase] KV SET '{key}' failed ({r.status_code}, try {attempt + 1}/3): {r.text[:200]}", flush=True)
+            if r.status_code < 500 and r.status_code != 429:
+                return False
+        except Exception as ex:
+            print(f"[Supabase] KV SET '{key}' error (try {attempt + 1}/3): {ex}", flush=True)
+        if attempt < 2:
+            time.sleep(0.4 * (attempt + 1))
     return False
 
 def _sb_kv_delete(key: str) -> bool:
@@ -369,7 +376,8 @@ def _gdrive_upload(file_name: str, mime_type: str, data_b64: str) -> Dict[str, s
     except HTTPException:
         raise
     except Exception as ex:
-        raise HTTPException(status_code=502, detail=f"Google Drive bridge unreachable: {ex}")
+        print(f"[Google Drive] Upload error: {ex}", flush=True)
+        raise HTTPException(status_code=502, detail="Google Drive storage is temporarily unreachable. Please try again.")
 
 
 def _gdrive_delete(file_id: str):
@@ -580,6 +588,12 @@ def _check_login_rate_limit(client_ip: str, username: str = "", ip_limit: int = 
             _LOGIN_USER_ATTEMPTS[uname] = u_stamps
         ip_stamps.append(now)
         _LOGIN_ATTEMPTS[ip] = ip_stamps
+        if len(_LOGIN_ATTEMPTS) > 500:
+            for k in [k for k, v in list(_LOGIN_ATTEMPTS.items()) if not any(now - t < window_sec for t in v)]:
+                _LOGIN_ATTEMPTS.pop(k, None)
+        if len(_LOGIN_USER_ATTEMPTS) > 500:
+            for k in [k for k, v in list(_LOGIN_USER_ATTEMPTS.items()) if not any(now - t < window_sec for t in v)]:
+                _LOGIN_USER_ATTEMPTS.pop(k, None)
 
 
 def _check_upload_rate_limit(prn: str, is_admin: bool = False):
@@ -611,6 +625,9 @@ def _check_sync_rate_limit(prn: str, cooldown_sec: int = 20):
                 detail=f"Please wait {rem}s before syncing with ERP again.",
             )
         _SYNC_LAST_TS[key] = now
+        if len(_SYNC_LAST_TS) > 500:
+            for k in [k for k, t in list(_SYNC_LAST_TS.items()) if now - float(t or 0) > 600]:
+                _SYNC_LAST_TS.pop(k, None)
 
 
 _ALLOWED_PUSH_EXACT_HOSTS = {
@@ -916,10 +933,36 @@ def _update_password_across_sessions(prn: str, pwd: str):
         _save_single_session(tok, s, sync_supabase=False)
 
 
-def _extract_bearer_or_cookie(request: Request, authorization: Optional[str]) -> str:
+def _is_trusted_origin(request: Request) -> bool:
+    """Verify Origin or Referer for cookie-authenticated mutating requests (CSRF defense)."""
+    allowed = set(_build_allowed_origins())
+    req_host = (request.headers.get("host") or request.url.netloc or "").strip().lower()
+    origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    referer = (request.headers.get("referer") or "").strip()
+    candidate = origin
+    if not candidate and referer:
+        p = urlparse(referer)
+        if p.scheme and p.netloc:
+            candidate = f"{p.scheme}://{p.netloc}"
+    if not candidate:
+        return False
+    if candidate in allowed:
+        return True
+    cp = urlparse(candidate)
+    if cp.netloc.lower() == req_host:
+        return True
+    if cp.hostname in ("localhost", "127.0.0.1"):
+        return True
+    return False
+
+
+def _extract_bearer_or_cookie(request: Request, authorization: Optional[str], enforce_csrf: bool = False) -> str:
     if authorization and authorization.startswith("Bearer "):
         return authorization.split(" ", 1)[1].strip()
     c = (request.cookies.get(SESSION_COOKIE_NAME) or "").strip()
+    if c and enforce_csrf and request.method.upper() in ("POST", "PUT", "DELETE", "PATCH"):
+        if not _is_trusted_origin(request):
+            raise HTTPException(status_code=403, detail="Cross-site request blocked (CSRF check failed).")
     return c
 
 
@@ -1619,6 +1662,8 @@ def _new_upstream_session(session: requests.Session, prn: str = "") -> str:
     now = time.time()
     for k in [k for k, v in list(_UPSTREAM_SESSIONS.items()) if v["expires"] < now]:
         _UPSTREAM_SESSIONS.pop(k, None)
+    for k in [k for k, v in list(_UPSTREAM_SESSIONS_BY_PRN.items()) if v["expires"] < now]:
+        _UPSTREAM_SESSIONS_BY_PRN.pop(k, None)
     tok = secrets.token_urlsafe(32)
     entry = {"session": session, "expires": now + ERP_SESSION_TTL, "token": tok}
     _UPSTREAM_SESSIONS[tok] = entry
@@ -2077,7 +2122,8 @@ def sync_student_account(username: str, password: str, target_pct: float = 75.0)
             timeout=12,
         )
     except requests.RequestException as e:
-        raise HTTPException(status_code=502, detail=f"Academic sync server unreachable: {e}")
+        print(f"[ERP] Sync unreachable: {e}", flush=True)
+        raise HTTPException(status_code=502, detail="University ERP server is temporarily unreachable. Please try again.")
 
     if EP["login_page"].lstrip("/") in login_resp.url and "error" in login_resp.url.lower():
         raise HTTPException(status_code=401, detail="Invalid credentials. Please check your ID and password.")
@@ -2652,7 +2698,7 @@ def require_user(
     request: Request,
     authorization: Optional[str] = Header(default=None),
 ) -> Dict[str, Any]:
-    tok = _extract_bearer_or_cookie(request, authorization)
+    tok = _extract_bearer_or_cookie(request, authorization, enforce_csrf=True)
     if not tok:
         raise HTTPException(status_code=401, detail="Sign in required.")
     sess = _lookup_session(tok)
@@ -2984,7 +3030,7 @@ def portal_login(req: LoginReq, request: Request):
 
 @app.post("/api/portal/logout")
 def portal_logout(request: Request, authorization: Optional[str] = Header(default=None)):
-    tok = _extract_bearer_or_cookie(request, authorization)
+    tok = _extract_bearer_or_cookie(request, authorization, enforce_csrf=True)
     if tok:
         _delete_single_session(tok)
     resp = JSONResponse(content={"ok": True})
@@ -3043,8 +3089,16 @@ def portal_resync(user: Dict[str, Any] = Depends(require_user)):
     _check_sync_rate_limit(user["prn"])
     pwd = _get_session_password(user)
     if not pwd:
-        raise HTTPException(status_code=401, detail="Please sign in again to refresh ERP sync credentials.")
-    sync_data = sync_student_account(user["loginId"], pwd, 75.0)
+        raise HTTPException(status_code=409, detail="Sync credentials need a refresh. Sign in once on the Login page to reconnect ERP.")
+    try:
+        sync_data = sync_student_account(user["loginId"], pwd, 75.0)
+    except HTTPException as ex:
+        if ex.status_code == 401:
+            raise HTTPException(
+                status_code=409,
+                detail="DYPIU ERP rejected your saved password (it may have been changed). Your AshFire notifications remain active — sign out & sign in once to refresh ERP Sync.",
+            )
+        raise
     sync_data["profile"]["section"] = user["section"]
     sync_data["profile"]["rollNo"] = user.get("rollNo", "")
     sync_data["needsSync"] = False
@@ -3608,10 +3662,10 @@ def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(requir
     item = {
         "id": note_id,
         "section": normalize_section(user["section"]),
-        "title": req.title.strip() or safe_name,
-        "subject": req.subject.strip() or "General",
-        "category": req.category.strip() or "Notes",
-        "notes": req.notes.strip(),
+        "title": (req.title.strip() or safe_name)[:140],
+        "subject": (req.subject.strip() or "General")[:120],
+        "category": (req.category.strip() or "Notes")[:40],
+        "notes": req.notes.strip()[:600],
         "fileName": safe_name,
         "storedName": stored_name,
         "driveFileId": drive_meta.get("driveFileId", ""),
@@ -3790,8 +3844,8 @@ def create_announcement(req: AnnouncementReq, user: Dict[str, Any] = Depends(req
     item = {
         "id": uuid.uuid4().hex[:8],
         "section": target_sec,
-        "title": req.title.strip(),
-        "message": req.message.strip(),
+        "title": req.title.strip()[:140],
+        "message": req.message.strip()[:1500],
         "priority": req.priority,
         "eventDate": ev_label,
         "eventDateIso": ev_iso,
@@ -3867,13 +3921,13 @@ def create_cr_assignment(req: CrAssignmentReq, user: Dict[str, Any] = Depends(re
     item = {
         "id": uuid.uuid4().hex[:8],
         "section": target_sec,
-        "title": req.title.strip(),
-        "subject": req.subject.strip(),
+        "title": req.title.strip()[:140],
+        "subject": req.subject.strip()[:120],
         "dueDate": due_label,
         "dueTs": due_ts,
         "dueIso": due_iso,
-        "downloadUrl": safe_url,
-        "notes": req.notes.strip(),
+        "downloadUrl": safe_url[:1000],
+        "notes": req.notes.strip()[:800],
         "postedBy": user["name"],
         "createdAt": datetime.now(IST).strftime("%d %b %Y, %I:%M %p"),
     }
@@ -4366,6 +4420,11 @@ def _serve(filename: str, media_type: str = "text/html") -> Response:
     if not p.exists():
         return HTMLResponse(f"<h2>Missing {filename}</h2>", status_code=404, headers=NO_CACHE_HEADERS)
     return Response(content=p.read_text(encoding="utf-8"), media_type=media_type, headers=NO_CACHE_HEADERS)
+
+
+@app.get("/health")
+def health_check():
+    return JSONResponse(content={"ok": True}, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/", response_class=HTMLResponse)

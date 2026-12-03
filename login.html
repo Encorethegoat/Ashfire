@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#121216">
+<meta name="theme-color" content="#070709">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>AshFire — Sign In</title>
@@ -21,9 +21,10 @@
         <img src="/logo.png" alt="AshFire" class="brand-logo">
         <span class="tag yellow">ASHFIRE</span>
       </div>
-      <div style="display:flex;gap:8px;">
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
         <button id="crBox" type="button" class="btn btn-ghost btn-sm" onclick="setMode('cr')">Class Rep</button>
         <button id="adminBox" type="button" class="btn btn-ghost btn-sm" onclick="setMode('admin')">Admin</button>
+        <button type="button" class="btn btn-yellow btn-sm" data-theme-icon onclick="Portal.toggleTheme()">☀ Light</button>
       </div>
     </div>
 
@@ -34,7 +35,10 @@
 
     <form onsubmit="handleLogin(event)" style="display:flex;flex-direction:column;gap:12px;">
       <input id="u" type="text" placeholder="PRN or Email" required autocomplete="username">
-      <input id="p" type="password" placeholder="Password" required autocomplete="current-password">
+      <div class="pwd-wrap">
+        <input id="p" type="password" placeholder="Password" required autocomplete="current-password">
+        <button type="button" class="pwd-toggle-btn" id="pwdToggleBtn" onclick="togglePwd()">Show</button>
+      </div>
       <button id="loginBtn" type="submit" class="btn btn-orange" style="width:100%;min-height:48px;margin-top:4px;font-size:14px;">Sign In</button>
     </form>
 
@@ -42,7 +46,15 @@
   </div>
 
 <script>
+  Portal.setTheme(Portal.getTheme());
   let mode = "student";
+  function togglePwd() {
+    const inp = document.getElementById("p");
+    const btn = document.getElementById("pwdToggleBtn");
+    const show = inp.type === "password";
+    inp.type = show ? "text" : "password";
+    btn.textContent = show ? "Hide" : "Show";
+  }
   function setMode(m) {
     mode = (mode === m) ? "student" : m;
     document.getElementById("crBox").style.background = mode === "cr" ? "var(--cyan)" : "var(--card)";

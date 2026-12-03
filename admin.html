@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#121216">
+<meta name="theme-color" content="#070709">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Administration — AshFire</title>
 <link rel="icon" type="image/png" href="/favicon.png">
@@ -192,6 +192,8 @@
   }
 
   async function loadOverview() {
+    const sBox = document.getElementById("syncedList");
+    if (sBox && !allSynced.length) sBox.innerHTML = Portal.skeletonHtml(3);
     const res = await Portal.api("/api/admin/overview");
     allStudents = res.students || [];
     allSynced = res.syncedStudents || [];
@@ -325,76 +327,106 @@
 
   async function assignCr(e) {
     e.preventDefault();
-    await Portal.api("/api/admin/section-cr", {
-      method: "POST",
-      body: {
-        section: document.getElementById("crSecSel").value,
-        prn: document.getElementById("crPrnIn").value,
-        email: document.getElementById("crEmailIn").value,
-        name: document.getElementById("crNameIn").value
-      }
-    });
-    e.target.reset();
-    loadOverview();
+    try {
+      await Portal.api("/api/admin/section-cr", {
+        method: "POST",
+        body: {
+          section: document.getElementById("crSecSel").value,
+          prn: document.getElementById("crPrnIn").value,
+          email: document.getElementById("crEmailIn").value,
+          name: document.getElementById("crNameIn").value
+        }
+      });
+      e.target.reset();
+      Portal.toast("Section CR assigned.", "success");
+      loadOverview();
+    } catch (ex) { Portal.toast(ex.message || "Could not assign CR.", "error"); }
   }
 
   async function quickMakeCr(section, prn, email, name) {
-    if (!confirm(`Make ${name} (${prn || email}) the CR for Section ${section}?`)) return;
-    await Portal.api("/api/admin/section-cr", {
-      method: "POST",
-      body: { section, prn, email, name }
-    });
-    loadOverview();
+    const ok = await Portal.confirm(`Make ${name} (${prn || email}) the CR for Section ${section}?`, { title: "Assign CR", confirmText: "Assign", danger: false });
+    if (!ok) return;
+    try {
+      await Portal.api("/api/admin/section-cr", {
+        method: "POST",
+        body: { section, prn, email, name }
+      });
+      Portal.toast(`${name} assigned as CR for Section ${section}.`, "success");
+      loadOverview();
+    } catch (ex) { Portal.toast(ex.message || "Could not assign CR.", "error"); }
   }
 
   async function revokeCr(section, key) {
-    if (!confirm(`Revoke CR role for ${key} in Section ${section}?`)) return;
-    await Portal.api(`/api/admin/section-cr/${encodeURIComponent(section)}/${encodeURIComponent(key)}`, { method: "DELETE" });
-    loadOverview();
+    const ok = await Portal.confirm(`Revoke CR role for ${key} in Section ${section}?`, { title: "Revoke CR", confirmText: "Revoke", danger: true });
+    if (!ok) return;
+    try {
+      await Portal.api(`/api/admin/section-cr/${encodeURIComponent(section)}/${encodeURIComponent(key)}`, { method: "DELETE" });
+      Portal.toast("CR role revoked.", "info");
+      loadOverview();
+    } catch (ex) { Portal.toast(ex.message || "Could not revoke CR.", "error"); }
   }
 
   async function resetCredits(prn, label) {
-    if (!confirm(`Reset Helper Credits for ${label} (${prn}) to 0?`)) return;
-    await Portal.api(`/api/admin/credits/reset/${encodeURIComponent(prn)}`, { method: "POST" });
-    loadOverview();
+    const ok = await Portal.confirm(`Reset Helper Credits for ${label} (${prn}) to 0?`, { title: "Reset Credits", confirmText: "Reset", danger: true });
+    if (!ok) return;
+    try {
+      await Portal.api(`/api/admin/credits/reset/${encodeURIComponent(prn)}`, { method: "POST" });
+      Portal.toast(`Helper credits reset for ${label}.`, "success");
+      loadOverview();
+    } catch (ex) { Portal.toast(ex.message || "Could not reset credits.", "error"); }
   }
 
   async function resetByPrn(e) {
     e.preventDefault();
     const prn = document.getElementById("resetPrnInput").value.trim();
     if (!prn) return;
-    if (!confirm(`Reset Helper Credits for PRN ${prn} to 0?`)) return;
-    await Portal.api(`/api/admin/credits/reset/${encodeURIComponent(prn)}`, { method: "POST" });
-    e.target.reset();
-    loadOverview();
+    const ok = await Portal.confirm(`Reset Helper Credits for PRN ${prn} to 0?`, { title: "Reset Credits", confirmText: "Reset", danger: true });
+    if (!ok) return;
+    try {
+      await Portal.api(`/api/admin/credits/reset/${encodeURIComponent(prn)}`, { method: "POST" });
+      e.target.reset();
+      Portal.toast(`Helper credits reset for PRN ${prn}.`, "success");
+      loadOverview();
+    } catch (ex) { Portal.toast(ex.message || "Could not reset credits.", "error"); }
   }
 
   async function resetAllCredits() {
-    if (!confirm("Reset helper credits for all students to 0?")) return;
-    await Portal.api("/api/admin/credits/reset-all", { method: "POST" });
-    loadOverview();
+    const ok = await Portal.confirm("Reset helper credits for all students to 0?", { title: "Reset All Credits", confirmText: "Reset All", danger: true });
+    if (!ok) return;
+    try {
+      await Portal.api("/api/admin/credits/reset-all", { method: "POST" });
+      Portal.toast("All helper credits reset.", "info");
+      loadOverview();
+    } catch (ex) { Portal.toast(ex.message || "Could not reset credits.", "error"); }
   }
 
   async function addWl(e) {
     e.preventDefault();
-    await Portal.api("/api/cr/whitelist", {
-      method: "POST",
-      body: {
-        section: document.getElementById("aSec").value,
-        rollNo: document.getElementById("aRoll").value,
-        name: document.getElementById("aName").value,
-        prn: document.getElementById("aPrn").value,
-        email: document.getElementById("aEmail").value
-      }
-    });
-    e.target.reset();
-    loadOverview();
+    try {
+      await Portal.api("/api/cr/whitelist", {
+        method: "POST",
+        body: {
+          section: document.getElementById("aSec").value,
+          rollNo: document.getElementById("aRoll").value,
+          name: document.getElementById("aName").value,
+          prn: document.getElementById("aPrn").value,
+          email: document.getElementById("aEmail").value
+        }
+      });
+      e.target.reset();
+      Portal.toast("Student added to authorized list.", "success");
+      loadOverview();
+    } catch (ex) { Portal.toast(ex.message || "Could not add student.", "error"); }
   }
 
   async function removeWl(key) {
-    if (!confirm(`Remove ${key} from access list?`)) return;
-    await Portal.api(`/api/cr/whitelist/${encodeURIComponent(key)}`, { method: "DELETE" });
-    loadOverview();
+    const ok = await Portal.confirm(`Remove ${key} from access list? Their active sessions will be blocked immediately.`, { title: "Remove Student", confirmText: "Remove", danger: true });
+    if (!ok) return;
+    try {
+      await Portal.api(`/api/cr/whitelist/${encodeURIComponent(key)}`, { method: "DELETE" });
+      Portal.toast("Student removed from access list.", "info");
+      loadOverview();
+    } catch (ex) { Portal.toast(ex.message || "Could not remove student.", "error"); }
   }
 
   function renderAdminAnns() {
@@ -438,48 +470,60 @@
 
   async function postAdminAnn(e) {
     e.preventDefault();
-    await Portal.api("/api/cr/announcements", {
-      method: "POST",
-      body: {
-        section: document.getElementById("admAnnSec").value,
-        title: document.getElementById("admAnnTitle").value,
-        message: document.getElementById("admAnnMsg").value,
-        eventDate: document.getElementById("admAnnDate").value,
-        deadline: document.getElementById("admAnnDeadline").value || null,
-        priority: document.getElementById("admAnnPrio").value
-      }
-    });
-    e.target.reset();
-    const admDate = document.getElementById("admAnnDate");
-    if (admDate) admDate.value = new Date().toISOString().slice(0, 10);
-    loadOverview();
+    try {
+      await Portal.api("/api/cr/announcements", {
+        method: "POST",
+        body: {
+          section: document.getElementById("admAnnSec").value,
+          title: document.getElementById("admAnnTitle").value,
+          message: document.getElementById("admAnnMsg").value,
+          eventDate: document.getElementById("admAnnDate").value,
+          deadline: document.getElementById("admAnnDeadline").value || null,
+          priority: document.getElementById("admAnnPrio").value
+        }
+      });
+      e.target.reset();
+      const admDate = document.getElementById("admAnnDate");
+      if (admDate) admDate.value = new Date().toISOString().slice(0, 10);
+      Portal.toast("Announcement published & alerts sent.", "success");
+      loadOverview();
+    } catch (ex) { Portal.toast(ex.message || "Could not publish announcement.", "error"); }
   }
 
   async function delAdminAnn(id) {
-    await Portal.api(`/api/cr/announcements/${encodeURIComponent(id)}`, { method: "DELETE" });
-    loadOverview();
+    try {
+      await Portal.api(`/api/cr/announcements/${encodeURIComponent(id)}`, { method: "DELETE" });
+      Portal.toast("Announcement deleted.", "info");
+      loadOverview();
+    } catch (ex) { Portal.toast(ex.message || "Could not delete announcement.", "error"); }
   }
 
   async function postAdminAsgn(e) {
     e.preventDefault();
-    await Portal.api("/api/cr/assignments", {
-      method: "POST",
-      body: {
-        section: document.getElementById("admAsgnSec").value,
-        title: document.getElementById("admAsgnTitle").value,
-        subject: document.getElementById("admAsgnSubj").value,
-        dueDate: document.getElementById("admAsgnDue").value,
-        downloadUrl: document.getElementById("admAsgnUrl").value || "",
-        notes: document.getElementById("admAsgnNotes").value || ""
-      }
-    });
-    e.target.reset();
-    loadOverview();
+    try {
+      await Portal.api("/api/cr/assignments", {
+        method: "POST",
+        body: {
+          section: document.getElementById("admAsgnSec").value,
+          title: document.getElementById("admAsgnTitle").value,
+          subject: document.getElementById("admAsgnSubj").value,
+          dueDate: document.getElementById("admAsgnDue").value,
+          downloadUrl: document.getElementById("admAsgnUrl").value || "",
+          notes: document.getElementById("admAsgnNotes").value || ""
+        }
+      });
+      e.target.reset();
+      Portal.toast("Deadline published & alerts sent.", "success");
+      loadOverview();
+    } catch (ex) { Portal.toast(ex.message || "Could not publish deadline.", "error"); }
   }
 
   async function delAdminAsgn(id) {
-    await Portal.api(`/api/cr/assignments/${encodeURIComponent(id)}`, { method: "DELETE" });
-    loadOverview();
+    try {
+      await Portal.api(`/api/cr/assignments/${encodeURIComponent(id)}`, { method: "DELETE" });
+      Portal.toast("Deadline deleted.", "info");
+      loadOverview();
+    } catch (ex) { Portal.toast(ex.message || "Could not delete deadline.", "error"); }
   }
 
   function renderSyncedAccounts() {

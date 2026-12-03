@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#121216">
+<meta name="theme-color" content="#070709">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Class Representative — AshFire</title>
 <link rel="icon" type="image/png" href="/favicon.png">
@@ -36,6 +36,8 @@
           <textarea id="annMsg" rows="3" placeholder="Message for your section" required></textarea>
           <label class="mono" style="font-size:11px;color:var(--muted);font-weight:700;">ANNOUNCEMENT / EVENT DATE</label>
           <input id="annDate" type="date" required>
+          <label class="mono" style="font-size:11px;color:var(--muted);font-weight:700;">DEADLINE (OPTIONAL)</label>
+          <input id="annDeadline" type="datetime-local">
           <select id="annPrio">
             <option value="normal">Normal Priority</option>
             <option value="urgent">Urgent Priority</option>
@@ -110,7 +112,10 @@
       ? anns.map(a => `
           <div class="item-row">
             <div class="item-main">
-              <strong style="font-size:13px;">${Portal.escapeHtml(a.title)}</strong>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong style="font-size:13px;">${Portal.escapeHtml(a.title)}</strong>
+                ${a.deadlineDate ? `<span class="tag urgent" style="font-size:10px;padding:2px 7px;">DUE: ${Portal.escapeHtml(a.deadlineDate)}</span>` : ""}
+              </div>
               <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(a.message)}</div>
             </div>
             <button class="btn btn-danger btn-sm" data-id="${Portal.escapeHtml(a.id)}" onclick="delAnn(this.dataset.id)">Delete</button>
@@ -132,57 +137,74 @@
 
   async function postAnn(e) {
     e.preventDefault();
-    await Portal.api("/api/cr/announcements", {
-      method: "POST",
-      body: {
-        title: document.getElementById("annTitle").value,
-        message: document.getElementById("annMsg").value,
-        eventDate: document.getElementById("annDate").value,
-        priority: document.getElementById("annPrio").value
-      }
-    });
-    e.target.reset();
-    refreshCrFeed();
+    try {
+      await Portal.api("/api/cr/announcements", {
+        method: "POST",
+        body: {
+          title: document.getElementById("annTitle").value,
+          message: document.getElementById("annMsg").value,
+          eventDate: document.getElementById("annDate").value,
+          deadline: document.getElementById("annDeadline").value || null,
+          priority: document.getElementById("annPrio").value
+        }
+      });
+      e.target.reset();
+      const dEl = document.getElementById("annDate"); if (dEl) dEl.value = new Date().toISOString().slice(0, 10);
+      Portal.toast("Announcement published.", "success");
+      refreshCrFeed();
+    } catch (ex) { Portal.toast(ex.message || "Could not publish announcement.", "error"); }
   }
 
   async function delAnn(id) {
-    await Portal.api(`/api/cr/announcements/${id}`, { method: "DELETE" });
-    refreshCrFeed();
+    try {
+      await Portal.api(`/api/cr/announcements/${encodeURIComponent(id)}`, { method: "DELETE" });
+      Portal.toast("Announcement deleted.", "info");
+      refreshCrFeed();
+    } catch (ex) { Portal.toast(ex.message || "Could not delete announcement.", "error"); }
   }
 
   async function postAsgn(e) {
     e.preventDefault();
-    await Portal.api("/api/cr/assignments", {
-      method: "POST",
-      body: {
-        title: document.getElementById("asTitle").value,
-        subject: document.getElementById("asSubj").value,
-        dueDate: document.getElementById("asDue").value,
-        downloadUrl: document.getElementById("asUrl").value,
-        notes: document.getElementById("asNotes").value
-      }
-    });
-    e.target.reset();
-    refreshCrFeed();
+    try {
+      await Portal.api("/api/cr/assignments", {
+        method: "POST",
+        body: {
+          title: document.getElementById("asTitle").value,
+          subject: document.getElementById("asSubj").value,
+          dueDate: document.getElementById("asDue").value,
+          downloadUrl: document.getElementById("asUrl").value,
+          notes: document.getElementById("asNotes").value
+        }
+      });
+      e.target.reset();
+      Portal.toast("Assignment posted.", "success");
+      refreshCrFeed();
+    } catch (ex) { Portal.toast(ex.message || "Could not post assignment.", "error"); }
   }
 
   async function delAsgn(id) {
-    await Portal.api(`/api/cr/assignments/${id}`, { method: "DELETE" });
-    refreshCrFeed();
+    try {
+      await Portal.api(`/api/cr/assignments/${encodeURIComponent(id)}`, { method: "DELETE" });
+      Portal.toast("Assignment deleted.", "info");
+      refreshCrFeed();
+    } catch (ex) { Portal.toast(ex.message || "Could not delete assignment.", "error"); }
   }
 
   async function addStudent(e) {
     e.preventDefault();
-    await Portal.api("/api/cr/whitelist", {
-      method: "POST",
-      body: {
-        name: document.getElementById("wlName").value,
-        prn: document.getElementById("wlPrn").value,
-        email: document.getElementById("wlEmail").value
-      }
-    });
-    e.target.reset();
-    refreshCrFeed();
+    try {
+      await Portal.api("/api/cr/whitelist", {
+        method: "POST",
+        body: {
+          name: document.getElementById("wlName").value,
+          prn: document.getElementById("wlPrn").value,
+          email: document.getElementById("wlEmail").value
+        }
+      });
+      e.target.reset();
+      Portal.toast("Student added to your section.", "success");
+      refreshCrFeed();
+    } catch (ex) { Portal.toast(ex.message || "Could not add student.", "error"); }
   }
 </script>
 </body>
