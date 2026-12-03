@@ -103,24 +103,24 @@
             const isMe = h.prn === myPrn;
             const bg = i === 0 ? "card-yellow" : (i === 1 ? "card-pink" : (i === 2 ? "card-mint" : ""));
             return `
-              <div class="bento-card ${bg}" onclick="window.location.href='/profile?prn=${encodeURIComponent(h.prn)}'" style="cursor:pointer;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-                <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
-                  <span class="display" style="font-size:18px;min-width:34px;">#${i + 1}</span>
+              <div class="bento-card lb-card ${bg}" onclick="window.location.href='/profile?prn=${encodeURIComponent(h.prn)}'">
+                <div class="lb-main">
+                  <span class="display lb-rank">#${i + 1}</span>
                   <img src="${h.avatarUrl}" style="width:44px;height:44px;border-radius:12px;border:2px solid var(--border);object-fit:cover;flex-shrink:0;">
-                  <div style="min-width:0;flex:1;">
-                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                      <strong style="font-size:14.5px;">${Portal.escapeHtml(h.name)}</strong>
+                  <div class="lb-info">
+                    <div class="lb-name">${Portal.escapeHtml(h.name)}</div>
+                    <div class="lb-badges">
                       ${Portal.bioBadgeHtml(h.bioTitle)}
                       ${isMe ? '<span class="tag neutral">YOU</span>' : ''}
                       ${Portal.instaBadgeHtml(h.instagram)}
                     </div>
-                    <div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:3px;font-weight:700;">
+                    <div class="mono lb-meta">
                       ${h.rollNo ? 'Roll #' + Portal.escapeHtml(h.rollNo) + ' · ' : ''}PRN ${Portal.escapeHtml(h.prn)} · ${h.uploadsCount || 0} uploads · ${h.uniqueDownloads || 0} downloads
                     </div>
                   </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;" onclick="event.stopPropagation()">
-                  <div class="tag orange" style="font-size:14px;padding:6px 12px;">${h.credits || 0} pts</div>
+                <div class="lb-actions" onclick="event.stopPropagation()">
+                  <div class="tag orange" style="font-size:13.5px;padding:6px 12px;">${h.credits || 0} pts</div>
                   ${isAdmin && (h.credits || 0) > 0 ? `<button class="btn btn-danger btn-sm" onclick="adminResetHelper('${Portal.escapeHtml(h.prn)}', '${Portal.escapeHtml(h.name)}')">Reset</button>` : ""}
                 </div>
               </div>`;
@@ -161,21 +161,23 @@
           const isMe = r.prn === myPrn;
           const bg = isMe ? "card-cyan" : "";
           return `
-            <div class="bento-card ${bg}" onclick="window.location.href='/profile?prn=${encodeURIComponent(r.prn)}'" style="cursor:pointer;padding:14px 16px;display:flex;justify-content:space-between;align-items:center;gap:10px;">
-              <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
-                <span class="display" style="font-size:17px;min-width:34px;">#${i + 1}</span>
-                <img src="${r.avatar}" style="width:42px;height:42px;border-radius:12px;border:2px solid var(--border);object-fit:cover;flex-shrink:0;">
-                <div style="min-width:0;flex:1;">
-                  <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                    <strong style="font-size:14px;">${Portal.escapeHtml(r.name)}</strong>
+            <div class="bento-card lb-card ${bg}" onclick="window.location.href='/profile?prn=${encodeURIComponent(r.prn)}'">
+              <div class="lb-main">
+                <span class="display lb-rank">#${i + 1}</span>
+                <img src="${r.avatar}" style="width:44px;height:44px;border-radius:12px;border:2px solid var(--border);object-fit:cover;flex-shrink:0;">
+                <div class="lb-info">
+                  <div class="lb-name">${Portal.escapeHtml(r.name)}</div>
+                  <div class="lb-badges">
                     ${Portal.bioBadgeHtml(r.bioTitle)}
                     ${isMe ? '<span class="tag yellow">YOU</span>' : ''}
                     ${Portal.instaBadgeHtml(r.instagram)}
                   </div>
-                  <div class="mono" style="font-size:11.5px;color:var(--muted);margin-top:2px;font-weight:700;">${r.rollNo ? 'Roll #' + Portal.escapeHtml(r.rollNo) + ' · ' : ''}PRN ${Portal.escapeHtml(r.prn)} · ${Portal.escapeHtml(r.detail)}</div>
+                  <div class="mono lb-meta">${r.rollNo ? 'Roll #' + Portal.escapeHtml(r.rollNo) + ' · ' : ''}PRN ${Portal.escapeHtml(r.prn)} · ${Portal.escapeHtml(r.detail)}</div>
                 </div>
               </div>
-              <div class="display" style="font-size:18px;flex-shrink:0;">${Number(r.val).toFixed(1)}%</div>
+              <div class="lb-actions">
+                <div class="display" style="font-size:19px;">${Number(r.val).toFixed(1)}%</div>
+              </div>
             </div>`;
         }).join("")
       : `<div class="bento-card" style="color:var(--muted);">No student records synced yet.</div>`;
