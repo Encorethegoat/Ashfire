@@ -87,7 +87,7 @@
     (res.subjects || []).forEach(s => {
       const opt = document.createElement("option");
       opt.value = s.code;
-      opt.textContent = `${s.code} — ${s.name}`;
+      opt.textContent = s.short ? `${s.short} · ${s.code}` : `${s.code} — ${s.name}`;
       sel.appendChild(opt);
     });
     if ([...sel.options].some(o => o.value === prev)) sel.value = prev;

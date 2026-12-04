@@ -65,7 +65,7 @@ async def _security_headers_middleware(request: Request, call_next):
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
         "font-src 'self' https://fonts.gstatic.com data:; "
         "script-src 'self' 'unsafe-inline'; "
-        "connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com; "
+        "connect-src 'self' https://fonts.googleapis.com https://fonts.gstatic.com https://www.googleapis.com; "
         "frame-ancestors 'none'; "
         "base-uri 'self'; "
         "form-action 'self'",
@@ -118,16 +118,195 @@ PORTAL_SESSIONS_INDEX_FILE = ROOT_DIR / "portal_sessions_index.json"
 SESSIONS_DIR = ROOT_DIR / "sessions_cache"
 SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 SESSION_COOKIE_NAME = "af_session"
-DEFAULT_SUBJECTS: List[Dict[str, str]] = CFG.get("default_subjects", [
-    {"code": "CSE1001", "name": "Applied Computational Mathematics"},
-    {"code": "CSE1002", "name": "Basic Electrical and Electronics Engineering"},
-    {"code": "CSE1002P", "name": "Basic Electrical and Electronics Engineering (Lab)"},
-    {"code": "CSE1003", "name": "Computer Organization & Architecture"},
-    {"code": "CSE1004", "name": "Fundamentals Web Technologies"},
-    {"code": "CSE1004P", "name": "Fundamentals Web Technologies (Lab)"},
-    {"code": "CSE1005-I", "name": "Python Programming"},
-    {"code": "CSE1005-IP", "name": "Python Programming (Lab)"},
-])
+ALLOWED_NOTE_CATEGORIES: List[str] = [
+    "Notes",
+    "Assignment",
+    "Lab Manual",
+    "PYQ / Exam",
+    "Textbook",
+    "Reference",
+]
+
+_CANONICAL_SUBJECT_META: Dict[str, Tuple[str, str]] = {
+    "CSE1001": ("ACM", "Applied Computational Mathematics"),
+    "CSE1002": ("BEEE", "Basic Electrical and Electronics Engineering"),
+    "CSE1002P": ("BEEE LAB", "Basic Electrical and Electronics Engineering (Lab)"),
+    "CSE1003": ("COA", "Computer Organization & Architecture"),
+    "CSE1004": ("FWT", "Fundamentals Web Technologies"),
+    "CSE1004P": ("FWT LAB", "Fundamentals Web Technologies (Lab)"),
+    "CSE1005": ("PYTHON", "Python Programming"),
+    "CSE1005P": ("PYTHON LAB", "Python Programming (Lab)"),
+}
+
+
+def _canonical_subject_code(raw_code: Optional[str]) -> str:
+    """Normalize section-suffixed ERP subject codes (e.g. CSE1005-I -> CSE1005, CSE1005-IP -> CSE1005P)."""
+    s = re.sub(r"\s+", "", str(raw_code or "").strip().upper())
+    if not s:
+        return ""
+    if s in ("ALL", "ALL_SUBJECTS", "ALLSUBJECTS"):
+        return "ALL"
+    m_lab = re.fullmatch(r"([A-Z]{2,6}\d{3,5})-[A-Z0-9]{1,3}P", s)
+    if m_lab:
+        return f"{m_lab.group(1)}P"
+    m_lab2 = re.fullmatch(r"([A-Z]{2,6}\d{3,5}P)-[A-Z0-9]{1,3}", s)
+    if m_lab2:
+        return m_lab2.group(1)
+    m_th = re.fullmatch(r"([A-Z]{2,6}\d{3,5})-[A-Z0-9]{1,3}", s)
+    if m_th:
+        return m_th.group(1)
+    return s
+
+
+def _subject_short_name(code: str, full_name: str = "") -> str:
+    canon = _canonical_subject_code(code)
+    if canon == "ALL":
+        return "ALL SUBJECTS"
+    if canon in _CANONICAL_SUBJECT_META:
+        return _CANONICAL_SUBJECT_META[canon][0]
+    fn = str(full_name or "").strip()
+    if fn:
+        is_lab = canon.endswith("P") or "(lab)" in fn.lower() or " lab" in fn.lower()
+        clean = re.sub(r"\([^)]*\)", " ", fn)
+        words = [w for w in re.findall(r"[A-Za-z]+", clean) if w.lower() not in ("and", "of", "the", "for", "in", "to", "lab")]
+        if len(words) >= 2:
+            acr = "".join(w[0].upper() for w in words[:4])
+            return f"{acr} LAB" if is_lab else acr
+        if words:
+            base = words[0].upper()[:8]
+            return f"{base} LAB" if is_lab else base
+    return canon or "SUBJ"
+
+
+def _build_default_subjects() -> List[Dict[str, str]]:
+    raw = CFG.get("default_subjects") or [
+        {"code": k, "name": v[1]} for k, v in _CANONICAL_SUBJECT_META.items()
+    ]
+    seen: Dict[str, Dict[str, str]] = {}
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        canon = _canonical_subject_code(item.get("code"))
+        if not canon or canon == "ALL":
+            continue
+        if canon in _CANONICAL_SUBJECT_META:
+            short_n, full_n = _CANONICAL_SUBJECT_META[canon]
+        else:
+            full_n = str(item.get("name") or canon).strip()
+            short_n = _subject_short_name(canon, full_n)
+        if canon not in seen:
+            seen[canon] = {"code": canon, "short": short_n, "name": full_n}
+    # Ensure core catalog subjects are always present even if config.json had older entries
+    for canon, (short_n, full_n) in _CANONICAL_SUBJECT_META.items():
+        if canon not in seen:
+            seen[canon] = {"code": canon, "short": short_n, "name": full_n}
+    return list(seen.values())
+
+
+DEFAULT_SUBJECTS: List[Dict[str, str]] = _build_default_subjects()
+_SUBJECT_BY_CODE: Dict[str, Dict[str, str]] = {s["code"]: s for s in DEFAULT_SUBJECTS}
+
+
+def _validate_note_categories(categories: Optional[List[str]], fallback_category: str = "") -> List[str]:
+    allowed_map = {c.lower(): c for c in ALLOWED_NOTE_CATEGORIES}
+    raw_list = list(categories) if isinstance(categories, list) and len(categories) > 0 else ([fallback_category] if fallback_category else [])
+    out: List[str] = []
+    for c in raw_list:
+        key = str(c or "").strip().lower()
+        if not key:
+            continue
+        if key not in allowed_map:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Invalid category '{c}'. Pick one or more from: {', '.join(ALLOWED_NOTE_CATEGORIES)}.",
+            )
+        canon = allowed_map[key]
+        if canon not in out:
+            out.append(canon)
+    if not out:
+        raise HTTPException(status_code=400, detail="Select at least one category.")
+    return out
+
+
+def _validate_note_subjects(subjects: Optional[List[str]], fallback_subject: str = "") -> List[str]:
+    """Strict option-only subject validator: accepts 'ALL' or canonical subject codes (no invented subjects)."""
+    raw_list = list(subjects) if isinstance(subjects, list) and len(subjects) > 0 else ([fallback_subject] if fallback_subject else [])
+    short_to_code = {s["short"].upper(): s["code"] for s in DEFAULT_SUBJECTS}
+    name_to_code = {s["name"].lower(): s["code"] for s in DEFAULT_SUBJECTS}
+    out: List[str] = []
+    for raw in raw_list:
+        txt = str(raw or "").strip()
+        if not txt:
+            continue
+        low = txt.lower()
+        up = txt.upper()
+        if up in ("ALL", "ALL SUBJECTS", "ALL_SUBJECTS"):
+            return ["ALL"]
+        # Try direct code or prefix before dash/em-dash (e.g. "CSE1005-I — Python Programming")
+        prefix_code = _canonical_subject_code(re.split(r"[\s—–]", txt, maxsplit=1)[0])
+        matched = ""
+        if prefix_code in _SUBJECT_BY_CODE:
+            matched = prefix_code
+        elif up in short_to_code:
+            matched = short_to_code[up]
+        elif low in name_to_code:
+            matched = name_to_code[low]
+        else:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown subject '{txt}'. Please select only from the official subject options.",
+            )
+        if matched and matched not in out:
+            out.append(matched)
+    if not out:
+        raise HTTPException(status_code=400, detail="Select at least one subject (or All Subjects).")
+    # If all individual subjects were picked, collapse cleanly or keep explicit list
+    return out
+
+
+def _normalize_note_categories(note: Dict[str, Any]) -> List[str]:
+    raw = note.get("categories")
+    if isinstance(raw, list) and len(raw) > 0:
+        cleaned = [str(c).strip() for c in raw if str(c).strip()]
+        if cleaned:
+            return cleaned
+    single = str(note.get("category") or "Notes").strip()
+    return [single or "Notes"]
+
+
+def _subject_tag_obj(code_or_text: str) -> Dict[str, str]:
+    txt = str(code_or_text or "").strip()
+    up = txt.upper()
+    if up in ("ALL", "ALL SUBJECTS", "ALL_SUBJECTS"):
+        return {"code": "ALL", "short": "ALL SUBJECTS", "name": "All Subjects"}
+    prefix_code = _canonical_subject_code(re.split(r"[\s—–]", txt, maxsplit=1)[0])
+    if prefix_code in _SUBJECT_BY_CODE:
+        return dict(_SUBJECT_BY_CODE[prefix_code])
+    for s in DEFAULT_SUBJECTS:
+        if up == s["short"].upper() or s["name"].lower() in txt.lower():
+            return dict(s)
+    # Legacy free-text fallback for any very old note without losing it
+    return {"code": txt[:20] or "GEN", "short": _subject_short_name(txt, txt)[:14], "name": txt or "General"}
+
+
+def _normalize_note_subjects(note: Dict[str, Any]) -> List[Dict[str, str]]:
+    raw = note.get("subjects")
+    if isinstance(raw, list) and len(raw) > 0:
+        tags: List[Dict[str, str]] = []
+        seen_codes = set()
+        for item in raw:
+            obj = _subject_tag_obj(item)
+            if obj["code"] == "ALL":
+                return [obj]
+            if obj["code"] not in seen_codes:
+                seen_codes.add(obj["code"])
+                tags.append(obj)
+        if tags:
+            return tags
+    single = str(note.get("subject") or "").strip()
+    if single:
+        return [_subject_tag_obj(single)]
+    return [{"code": "ALL", "short": "ALL SUBJECTS", "name": "All Subjects"}]
 
 ADMIN_EMAILS = {e.strip().lower() for e in CFG.get("admin_emails", []) if e}
 ADMIN_PRNS = {str(p).strip() for p in CFG.get("admin_prns", []) if p}
@@ -164,6 +343,10 @@ _UPSTREAM_SESSIONS_BY_PRN: Dict[str, Dict[str, Any]] = {}
 _SSE_SUBSCRIBERS: List[Dict[str, Any]] = []
 _SSE_LOCK = threading.Lock()
 _SSE_TICKETS: Dict[str, Dict[str, Any]] = {}
+_PENDING_NOTE_UPLOADS: Dict[str, Dict[str, Any]] = {}
+MAX_FILES_PER_NOTE = 10
+MAX_DIRECT_FILE_BYTES = 100 * 1024 * 1024   # 100 MB per file via Direct-to-Drive
+MAX_PROXY_FILE_BYTES = 15 * 1024 * 1024     # 15 MB per file fallback via Render proxy
 _AVATAR_MEM_CACHE: Dict[str, str] = {}
 _SYNC_MEM_CACHE: Dict[str, Dict[str, Any]] = {}
 
@@ -397,6 +580,115 @@ def _gdrive_delete(file_id: str):
     except Exception:
         pass
 
+def _gdrive_init_resumable(file_name: str, mime_type: str, file_size: int, origin: str) -> Optional[str]:
+    """Ask Google Apps Script v2 for a CORS-enabled Google Drive resumable upload session URI.
+    Returns None if Apps Script has not been upgraded to v2 yet (triggers clean proxy fallback)."""
+    if not _gdrive_enabled():
+        return None
+    try:
+        r = requests.post(
+            GDRIVE_BRIDGE_URL,
+            json={
+                "secret": GDRIVE_BRIDGE_SECRET,
+                "action": "initResumable",
+                "fileName": file_name,
+                "mimeType": mime_type or "application/octet-stream",
+                "fileSize": int(file_size),
+                "origin": origin,
+            },
+            timeout=20,
+            allow_redirects=True,
+        )
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        if data.get("ok") and data.get("uploadUrl"):
+            return str(data["uploadUrl"]).strip()
+        err_msg = str(data.get("error") or "")
+        if "unknown action" in err_msg.lower():
+            return None
+        print(f"[Google Drive] initResumable rejected: {err_msg}", flush=True)
+        return None
+    except Exception as ex:
+        print(f"[Google Drive] initResumable error: {ex}", flush=True)
+        return None
+
+
+def _gdrive_share_files(file_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """Mark browser-uploaded Drive file IDs as Anyone-With-Link View and return their URLs."""
+    clean_ids = [str(f or "").strip() for f in file_ids if str(f or "").strip()]
+    if not _gdrive_enabled() or not clean_ids:
+        return {}
+    try:
+        r = requests.post(
+            GDRIVE_BRIDGE_URL,
+            json={
+                "secret": GDRIVE_BRIDGE_SECRET,
+                "action": "shareFiles",
+                "fileIds": clean_ids,
+            },
+            timeout=30,
+            allow_redirects=True,
+        )
+        if r.status_code != 200:
+            raise HTTPException(status_code=502, detail="Could not finalize sharing permissions on Google Drive.")
+        data = r.json()
+        if not data.get("ok"):
+            raise HTTPException(status_code=502, detail=f"Google Drive share failed: {data.get('error', 'unknown')}")
+        out: Dict[str, Dict[str, Any]] = {}
+        for item in (data.get("files") or []):
+            fid = str(item.get("fileId") or "").strip()
+            if fid:
+                out[fid] = item
+        return out
+    except HTTPException:
+        raise
+    except Exception as ex:
+        print(f"[Google Drive] shareFiles error: {ex}", flush=True)
+        raise HTTPException(status_code=502, detail="Google Drive sharing service is temporarily unreachable.")
+
+
+def _normalize_note_files(note: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Backward-compatible helper: turns old single-file notes AND new multi-file bundles into a clean files list."""
+    raw_files = note.get("files")
+    if isinstance(raw_files, list) and len(raw_files) > 0:
+        out = []
+        for idx, f in enumerate(raw_files):
+            if not isinstance(f, dict):
+                continue
+            fid = str(f.get("driveFileId") or "").strip()
+            durl = str(f.get("driveDownloadUrl") or "").strip()
+            if not durl and fid:
+                durl = f"https://drive.google.com/uc?export=download&id={fid}"
+            out.append({
+                "index": idx,
+                "id": str(f.get("id") or f"{note.get('id', 'n')}_{idx}"),
+                "fileName": str(f.get("fileName") or "file"),
+                "storedName": str(f.get("storedName") or ""),
+                "driveFileId": fid,
+                "driveDownloadUrl": durl,
+                "driveViewUrl": str(f.get("driveViewUrl") or (f"https://drive.google.com/file/d/{fid}/view" if fid else "")),
+                "mimeType": str(f.get("mimeType") or "application/octet-stream"),
+                "fileSize": int(f.get("fileSize") or 0),
+            })
+        if out:
+            return out
+
+    fid = str(note.get("driveFileId") or "").strip()
+    durl = str(note.get("driveDownloadUrl") or "").strip()
+    if not durl and fid:
+        durl = f"https://drive.google.com/uc?export=download&id={fid}"
+    return [{
+        "index": 0,
+        "id": f"{note.get('id', 'n')}_0",
+        "fileName": str(note.get("fileName") or "file"),
+        "storedName": str(note.get("storedName") or ""),
+        "driveFileId": fid,
+        "driveDownloadUrl": durl,
+        "driveViewUrl": str(note.get("driveViewUrl") or (f"https://drive.google.com/file/d/{fid}/view" if fid else "")),
+        "mimeType": str(note.get("mimeType") or "application/octet-stream"),
+        "fileSize": int(note.get("fileSize") or 0),
+    }]
 
 
 def _read_json(path: Path, default: Any) -> Any:
@@ -2352,9 +2644,12 @@ def _update_leaderboard_cache(sync_data: Dict[str, Any]):
         c_tot = float(mk.get("maxTotal", 0) or 0)
         c_denom = c_ev if c_ev > 0 else c_tot
         c_pct = round((c_obt / c_denom) * 100.0, 2) if c_denom > 0 else 0.0
+        canon_code = _canonical_subject_code(c.get("subjectCode") or "SUBJ") or "SUBJ"
+        canon_name = (_SUBJECT_BY_CODE.get(canon_code) or {}).get("name") or c.get("subjectName") or "Subject"
         subjects.append({
-            "subjectCode": c.get("subjectCode") or "SUBJ",
-            "subjectName": c.get("subjectName") or "Subject",
+            "subjectCode": canon_code,
+            "subjectShort": _subject_short_name(canon_code, canon_name),
+            "subjectName": canon_name,
             "marksObtained": round(c_obt, 2),
             "marksMax": round(c_denom, 2),
             "marksPct": c_pct,
@@ -2806,12 +3101,57 @@ class MaterialFilesReq(BaseModel):
 
 class NoteUploadReq(BaseModel):
     title: str
-    subject: str
-    category: str = "Notes"
+    subject: str = ""
+    subjects: Optional[List[str]] = None
+    category: str = ""
+    categories: Optional[List[str]] = None
     notes: str = ""
     fileName: str
     mimeType: str = "application/octet-stream"
     dataBase64: str
+
+
+class NoteFileMetaReq(BaseModel):
+    fileName: str
+    mimeType: str = "application/octet-stream"
+    fileSize: int
+    headBase64: str = ""
+
+
+class NoteUploadInitReq(BaseModel):
+    title: str
+    subject: str = ""
+    subjects: Optional[List[str]] = None
+    category: str = ""
+    categories: Optional[List[str]] = None
+    notes: str = ""
+    files: List[NoteFileMetaReq]
+
+
+class NoteUploadedFileRef(BaseModel):
+    index: int
+    driveFileId: str
+
+
+class NoteUploadFinalizeReq(BaseModel):
+    uploadToken: str
+    uploadedFiles: List[NoteUploadedFileRef]
+
+
+class NoteProxyFileItem(BaseModel):
+    fileName: str
+    mimeType: str = "application/octet-stream"
+    dataBase64: str
+
+
+class NoteBundleProxyReq(BaseModel):
+    title: str
+    subject: str = ""
+    subjects: Optional[List[str]] = None
+    category: str = ""
+    categories: Optional[List[str]] = None
+    notes: str = ""
+    files: List[NoteProxyFileItem]
 
 
 # =====================================================================
@@ -3168,7 +3508,7 @@ def portal_leaderboard(
     profiles = load_user_profiles()
 
     entries = []
-    subjects_map: Dict[str, str] = {s["code"]: s["name"] for s in DEFAULT_SUBJECTS}
+    subjects_map: Dict[str, Dict[str, str]] = {s["code"]: dict(s) for s in DEFAULT_SUBJECTS}
     for e in cache.values():
         prn = str(e.get("prn") or "").strip()
         e_sec = normalize_section(e.get("section") or resolve_user_section("", prn))
@@ -3177,8 +3517,28 @@ def portal_leaderboard(
         h = helper_by_prn.get(prn, {})
         prof = profiles.get(prn, {})
         rec = find_student_record("", prn) or {}
+
+        norm_subjs: List[Dict[str, Any]] = []
+        seen_sc = set()
+        for s in e.get("subjects", []):
+            cc = _canonical_subject_code(s.get("subjectCode"))
+            if not cc or cc in seen_sc:
+                continue
+            seen_sc.add(cc)
+            cname = (_SUBJECT_BY_CODE.get(cc) or {}).get("name") or s.get("subjectName") or cc
+            cshort = _subject_short_name(cc, cname)
+            norm_subjs.append({
+                **s,
+                "subjectCode": cc,
+                "subjectShort": cshort,
+                "subjectName": cname,
+            })
+            if cc not in subjects_map:
+                subjects_map[cc] = {"code": cc, "short": cshort, "name": cname}
+
         enriched = {
             **e,
+            "subjects": norm_subjs,
             "avatarUrl": _avatar_ref(prn, e.get("avatarUrl") or ""),
             "name": _resolve_display_name(e.get("name"), prn),
             "section": e_sec,
@@ -3189,15 +3549,13 @@ def portal_leaderboard(
             "instagram": clean_instagram_handle(str(prof.get("instagram") or "")),
         }
         entries.append(enriched)
-        for s in e.get("subjects", []):
-            subjects_map[s["subjectCode"]] = s["subjectName"]
     entries.sort(key=lambda x: (x["marksPct"], x["marksObtained"], x["attendancePct"]), reverse=True)
     return {
         "section": eff_sec,
         "sections": load_whitelist().get("sections", []) if user["role"] == "admin" else [user["section"]],
         "entries": entries,
         "helpers": helpers,
-        "subjects": [{"code": k, "name": v} for k, v in subjects_map.items()],
+        "subjects": list(subjects_map.values()),
         "totalSynced": len(entries),
     }
 
@@ -3292,21 +3650,32 @@ def _build_profile_payload(target_prn: str, viewer: Dict[str, Any]) -> Dict[str,
     avatar = lb.get("avatarUrl") or (viewer.get("avatarUrl") if prn == viewer["prn"] else "") or generate_initials_svg(name, prn)
 
     all_notes = _read_json(SHARED_NOTES_FILE, [])
-    user_notes = [
-        {
+    user_notes = []
+    for n in all_notes:
+        if str(n.get("uploaderPrn") or "").strip() != prn:
+            continue
+        n_files = _normalize_note_files(n)
+        s_tags = _normalize_note_subjects(n)
+        cats = _normalize_note_categories(n)
+        user_notes.append({
             "id": n["id"],
             "section": normalize_section(n.get("section") or "I"),
             "title": n.get("title") or "Shared Note",
-            "subject": n.get("subject") or "General",
-            "category": n.get("category") or "Notes",
-            "fileName": n.get("fileName") or "file",
-            "fileSize": n.get("fileSize") or 0,
+            "subject": ", ".join(t["short"] for t in s_tags),
+            "subjects": [t["code"] for t in s_tags],
+            "subjectTags": s_tags,
+            "category": cats[0],
+            "categories": cats,
+            "fileName": n_files[0]["fileName"],
+            "fileSize": sum(int(f.get("fileSize") or 0) for f in n_files),
+            "filesCount": len(n_files),
+            "files": [
+                {"index": f["index"], "fileName": f["fileName"], "fileSize": f["fileSize"]}
+                for f in n_files
+            ],
             "downloadCount": len(n.get("downloads") or []),
             "createdAt": n.get("createdAt") or "",
-        }
-        for n in all_notes
-        if str(n.get("uploaderPrn") or "").strip() == prn
-    ]
+        })
 
     is_self = prn == str(viewer["prn"]).strip()
     same_sec_or_admin = is_self or (viewer["role"] == "admin") or (sec == normalize_section(viewer.get("section") or "I"))
@@ -3594,15 +3963,32 @@ def list_shared_notes(
         is_owner = (up_prn == my_prn)
         is_sec_mod = (user["role"] == "admin") or (user["role"] == "cr" and n_sec == user_sec)
         already_dl = any(str(d.get("prn") or "").strip() == my_prn for d in dls)
+        n_files = _normalize_note_files(n)
+        s_tags = _normalize_note_subjects(n)
+        cats = _normalize_note_categories(n)
+        total_size = sum(int(f.get("fileSize") or 0) for f in n_files)
         result.append({
             "id": n["id"],
             "section": n_sec,
             "title": n.get("title") or "Shared Note",
-            "subject": n.get("subject") or "General",
-            "category": n.get("category") or "Notes",
+            "subject": ", ".join(t["short"] for t in s_tags),
+            "subjects": [t["code"] for t in s_tags],
+            "subjectTags": s_tags,
+            "category": cats[0],
+            "categories": cats,
             "notes": n.get("notes") or "",
-            "fileName": n.get("fileName") or "file",
-            "fileSize": n.get("fileSize") or 0,
+            "fileName": n_files[0]["fileName"],
+            "fileSize": total_size,
+            "filesCount": len(n_files),
+            "files": [
+                {
+                    "index": f["index"],
+                    "fileName": f["fileName"],
+                    "fileSize": f["fileSize"],
+                    "mimeType": f["mimeType"],
+                }
+                for f in n_files
+            ],
             "uploaderPrn": up_prn,
             "uploaderName": n.get("uploaderName") or up_prn,
             "uploaderAvatar": _avatar_ref(up_prn, n.get("uploaderAvatar") or ""),
@@ -3621,59 +4007,46 @@ def list_shared_notes(
         "sections": load_whitelist().get("sections", []),
         "sectionCounts": section_counts,
         "totalAll": len(notes),
+        "maxFilesPerNote": MAX_FILES_PER_NOTE,
+        "maxFileMb": MAX_DIRECT_FILE_BYTES // (1024 * 1024) if _gdrive_enabled() else MAX_PROXY_FILE_BYTES // (1024 * 1024),
         "subjects": DEFAULT_SUBJECTS,
+        "categories": ALLOWED_NOTE_CATEGORIES,
         "notes": result,
     }
 
 
-@app.post("/api/notes/upload")
-def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(require_user)):
-    _check_upload_rate_limit(user["prn"], is_admin=(user["role"] == "admin"))
-    raw_b64 = req.dataBase64.strip()
-    if "," in raw_b64 and raw_b64.lower().startswith("data:"):
-        raw_b64 = raw_b64.split(",", 1)[1]
-    # Fast size check BEFORE base64 decoding to prevent 512MB RAM spikes
-    if len(raw_b64) > 14_500_000:
-        raise HTTPException(status_code=413, detail="File too large (max 10 MB).")
-    try:
-        file_bytes = base64.b64decode(raw_b64)
-    except Exception:
-        raise HTTPException(status_code=400, detail="Invalid file data.")
-
-    file_size = len(file_bytes)
-    if file_size == 0:
-        raise HTTPException(status_code=400, detail="File is empty.")
-    if file_size > 10 * 1024 * 1024:
-        raise HTTPException(status_code=413, detail="File too large (max 10 MB).")
-
-    safe_name = _validate_note_upload(req.fileName, file_bytes)
+def _save_note_record(
+    user: Dict[str, Any],
+    title: str,
+    subjects_codes: List[str],
+    categories_list: List[str],
+    notes_desc: str,
+    attached_files: List[Dict[str, Any]],
+) -> str:
     note_id = uuid.uuid4().hex[:10]
-    stored_name = f"{note_id}_{safe_name}"
-    drive_meta: Dict[str, str] = {}
-    if _gdrive_enabled():
-        # Free decoded bytes immediately before sending base64 to Drive bridge
-        del file_bytes
-        drive_meta = _gdrive_upload(stored_name, req.mimeType or "application/octet-stream", raw_b64)
-    else:
-        (UPLOADS_DIR / stored_name).write_bytes(file_bytes)
-        _sb_storage_upload(stored_name, file_bytes, req.mimeType or "application/octet-stream")
-        del file_bytes
-
+    first = attached_files[0]
     up_prn = str(user["prn"]).strip()
+    total_size = sum(int(f.get("fileSize") or 0) for f in attached_files)
+    s_tags = [_subject_tag_obj(c) for c in subjects_codes]
+    subj_summary = ", ".join(t["short"] for t in s_tags)[:120] or "ALL SUBJECTS"
     item = {
         "id": note_id,
         "section": normalize_section(user["section"]),
-        "title": (req.title.strip() or safe_name)[:140],
-        "subject": (req.subject.strip() or "General")[:120],
-        "category": (req.category.strip() or "Notes")[:40],
-        "notes": req.notes.strip()[:600],
-        "fileName": safe_name,
-        "storedName": stored_name,
-        "driveFileId": drive_meta.get("driveFileId", ""),
-        "driveDownloadUrl": drive_meta.get("driveDownloadUrl", ""),
-        "driveViewUrl": drive_meta.get("driveViewUrl", ""),
-        "mimeType": req.mimeType or "application/octet-stream",
-        "fileSize": file_size,
+        "title": (title.strip() or first["fileName"])[:140],
+        "subject": subj_summary,
+        "subjects": [t["code"] for t in s_tags],
+        "category": categories_list[0][:40],
+        "categories": categories_list,
+        "notes": notes_desc.strip()[:600],
+        # Top-level legacy fields mirror file #1 for 100% backward compatibility
+        "fileName": first["fileName"],
+        "storedName": first.get("storedName", ""),
+        "driveFileId": first.get("driveFileId", ""),
+        "driveDownloadUrl": first.get("driveDownloadUrl", ""),
+        "driveViewUrl": first.get("driveViewUrl", ""),
+        "mimeType": first.get("mimeType") or "application/octet-stream",
+        "fileSize": total_size,
+        "files": attached_files,
         "uploaderPrn": up_prn,
         "uploaderName": user["name"],
         "uploaderAvatar": _avatar_ref(up_prn, user.get("avatarUrl") or "", signed=False),
@@ -3681,16 +4054,249 @@ def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(requir
         "downloads": [],
     }
     with _DATA_LOCK:
-        notes = _read_json(SHARED_NOTES_FILE, [])
-        notes.insert(0, item)
-        _write_json(SHARED_NOTES_FILE, notes)
-    return {"ok": True, "id": note_id}
+        notes_list = _read_json(SHARED_NOTES_FILE, [])
+        notes_list.insert(0, item)
+        _write_json(SHARED_NOTES_FILE, notes_list)
+    return note_id
+
+
+@app.post("/api/notes/upload-init")
+def init_direct_note_upload(
+    req: NoteUploadInitReq,
+    request: Request,
+    user: Dict[str, Any] = Depends(require_user),
+):
+    """Step 1 of Direct Browser -> Google Drive Resumable Multi-File Upload (up to 100 MB per file, 10 files per post)."""
+    _check_upload_rate_limit(user["prn"], is_admin=(user["role"] == "admin"))
+    if not req.files:
+        raise HTTPException(status_code=400, detail="Select at least one file to upload.")
+    if len(req.files) > MAX_FILES_PER_NOTE:
+        raise HTTPException(status_code=400, detail=f"You can attach up to {MAX_FILES_PER_NOTE} files in one post.")
+
+    valid_subjects = _validate_note_subjects(req.subjects, req.subject)
+    valid_categories = _validate_note_categories(req.categories, req.category)
+
+    # Validate every file's extension, size, and magic header bytes BEFORE touching Google Drive
+    validated: List[Dict[str, Any]] = []
+    for idx, f in enumerate(req.files):
+        f_size = int(f.fileSize or 0)
+        if f_size <= 0:
+            raise HTTPException(status_code=400, detail=f"File '{f.fileName}' is empty.")
+        if f_size > MAX_DIRECT_FILE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"'{f.fileName}' exceeds the {MAX_DIRECT_FILE_BYTES // (1024 * 1024)} MB per-file limit.",
+            )
+        head_raw = (f.headBase64 or "").strip()
+        try:
+            head_bytes = base64.b64decode(head_raw) if head_raw else b""
+        except Exception:
+            raise HTTPException(status_code=400, detail=f"Invalid header data for '{f.fileName}'.")
+        safe_name = _validate_note_upload(f.fileName, head_bytes)
+        validated.append({
+            "index": idx,
+            "fileName": safe_name,
+            "mimeType": (f.mimeType or "application/octet-stream").strip()[:120],
+            "fileSize": f_size,
+        })
+
+    if not _gdrive_enabled():
+        return {"mode": "proxy", "maxProxyBytes": MAX_PROXY_FILE_BYTES}
+
+    # Resolve trusted browser Origin so Google Drive returns proper CORS headers on PUT
+    req_origin = (request.headers.get("origin") or "").strip().rstrip("/")
+    allowed_origins = set(_build_allowed_origins())
+    if req_origin not in allowed_origins:
+        p = urlparse(req_origin)
+        if p.hostname not in ("localhost", "127.0.0.1"):
+            req_origin = "https://ashfire.onrender.com"
+
+    batch_prefix = uuid.uuid4().hex[:8]
+    uploads_out: List[Dict[str, Any]] = []
+    for f in validated:
+        stored_name = f"{batch_prefix}_{f['index']}_{f['fileName']}"
+        upload_url = _gdrive_init_resumable(stored_name, f["mimeType"], f["fileSize"], req_origin)
+        if not upload_url:
+            # Apps Script has not been upgraded to gdrive_bridge_v2.gs yet — cleanly signal proxy mode
+            return {
+                "mode": "proxy",
+                "maxProxyBytes": MAX_PROXY_FILE_BYTES,
+                "reason": "Direct-to-Drive bridge v2 is not active yet.",
+            }
+        f["storedName"] = stored_name
+        uploads_out.append({
+            "index": f["index"],
+            "fileName": f["fileName"],
+            "mimeType": f["mimeType"],
+            "fileSize": f["fileSize"],
+            "uploadUrl": upload_url,
+        })
+
+    upload_token = secrets.token_urlsafe(24)
+    now = time.time()
+    with _DATA_LOCK:
+        for k in [k for k, v in list(_PENDING_NOTE_UPLOADS.items()) if float(v.get("expires", 0) or 0) < now]:
+            _PENDING_NOTE_UPLOADS.pop(k, None)
+        _PENDING_NOTE_UPLOADS[upload_token] = {
+            "prn": str(user["prn"]).strip(),
+            "title": req.title,
+            "subjects": valid_subjects,
+            "categories": valid_categories,
+            "notes": req.notes,
+            "files": validated,
+            "expires": now + 1800.0,
+        }
+
+    return {
+        "mode": "direct",
+        "uploadToken": upload_token,
+        "uploads": uploads_out,
+    }
+
+
+@app.post("/api/notes/upload-finalize")
+def finalize_direct_note_upload(
+    req: NoteUploadFinalizeReq,
+    user: Dict[str, Any] = Depends(require_user),
+):
+    """Step 2 of Direct Browser -> Google Drive Upload: verify ticket, set Drive sharing, save bundled post."""
+    now = time.time()
+    with _DATA_LOCK:
+        pending = _PENDING_NOTE_UPLOADS.pop(req.uploadToken.strip(), None)
+    if not pending or float(pending.get("expires", 0) or 0) < now:
+        raise HTTPException(status_code=400, detail="Upload session expired. Please try uploading again.")
+    if str(pending.get("prn") or "") != str(user["prn"]).strip():
+        raise HTTPException(status_code=403, detail="Upload session belongs to another user.")
+
+    expected_files = pending.get("files") or []
+    by_idx = {int(f["index"]): f for f in expected_files}
+    if len(req.uploadedFiles) != len(expected_files):
+        raise HTTPException(status_code=400, detail="Not all files finished uploading.")
+
+    drive_ids: List[str] = []
+    ordered_refs = sorted(req.uploadedFiles, key=lambda x: int(x.index))
+    for ref in ordered_refs:
+        if int(ref.index) not in by_idx:
+            raise HTTPException(status_code=400, detail="Invalid file index in upload finalize.")
+        fid = ref.driveFileId.strip()
+        if not re.fullmatch(r"[0-9A-Za-z_-]{10,120}", fid):
+            raise HTTPException(status_code=400, detail="Invalid Google Drive file ID.")
+        drive_ids.append(fid)
+
+    shared_map = _gdrive_share_files(drive_ids)
+    attached_files: List[Dict[str, Any]] = []
+    for ref in ordered_refs:
+        meta = by_idx[int(ref.index)]
+        fid = ref.driveFileId.strip()
+        sh = shared_map.get(fid, {})
+        attached_files.append({
+            "id": uuid.uuid4().hex[:10],
+            "fileName": meta["fileName"],
+            "storedName": meta.get("storedName", meta["fileName"]),
+            "driveFileId": fid,
+            "driveDownloadUrl": str(sh.get("downloadUrl") or f"https://drive.google.com/uc?export=download&id={fid}"),
+            "driveViewUrl": str(sh.get("viewUrl") or f"https://drive.google.com/file/d/{fid}/view"),
+            "mimeType": meta["mimeType"],
+            "fileSize": int(sh.get("fileSize") or meta["fileSize"] or 0),
+        })
+
+    note_id = _save_note_record(
+        user,
+        pending["title"],
+        pending["subjects"],
+        pending["categories"],
+        pending["notes"],
+        attached_files,
+    )
+    return {"ok": True, "id": note_id, "filesCount": len(attached_files)}
+
+
+@app.post("/api/notes/upload-bundle")
+def upload_shared_note_bundle_proxy(
+    req: NoteBundleProxyReq,
+    user: Dict[str, Any] = Depends(require_user),
+):
+    """Multi-file proxy fallback (up to 15 MB/file) used automatically if Apps Script v2 isn't deployed yet."""
+    _check_upload_rate_limit(user["prn"], is_admin=(user["role"] == "admin"))
+    if not req.files:
+        raise HTTPException(status_code=400, detail="Select at least one file to upload.")
+    if len(req.files) > MAX_FILES_PER_NOTE:
+        raise HTTPException(status_code=400, detail=f"You can attach up to {MAX_FILES_PER_NOTE} files in one post.")
+
+    valid_subjects = _validate_note_subjects(req.subjects, req.subject)
+    valid_categories = _validate_note_categories(req.categories, req.category)
+
+    attached_files: List[Dict[str, Any]] = []
+    batch_id = uuid.uuid4().hex[:8]
+    for idx, f in enumerate(req.files):
+        raw_b64 = f.dataBase64.strip()
+        if "," in raw_b64 and raw_b64.lower().startswith("data:"):
+            raw_b64 = raw_b64.split(",", 1)[1]
+        if len(raw_b64) > 21_500_000:
+            raise HTTPException(
+                status_code=413,
+                detail=f"'{f.fileName}' exceeds the 15 MB proxy limit. Deploy gdrive_bridge_v2.gs in Apps Script to unlock 100 MB direct uploads.",
+            )
+        try:
+            file_bytes = base64.b64decode(raw_b64)
+        except Exception:
+            raise HTTPException(status_code=400, detail=f"Invalid file data for '{f.fileName}'.")
+
+        file_size = len(file_bytes)
+        if file_size == 0:
+            raise HTTPException(status_code=400, detail=f"File '{f.fileName}' is empty.")
+        if file_size > MAX_PROXY_FILE_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"'{f.fileName}' exceeds the 15 MB proxy limit. Deploy gdrive_bridge_v2.gs in Apps Script to unlock 100 MB direct uploads.",
+            )
+
+        safe_name = _validate_note_upload(f.fileName, file_bytes)
+        stored_name = f"{batch_id}_{idx}_{safe_name}"
+        drive_meta: Dict[str, str] = {}
+        if _gdrive_enabled():
+            del file_bytes
+            drive_meta = _gdrive_upload(stored_name, f.mimeType or "application/octet-stream", raw_b64)
+        else:
+            (UPLOADS_DIR / stored_name).write_bytes(file_bytes)
+            _sb_storage_upload(stored_name, file_bytes, f.mimeType or "application/octet-stream")
+            del file_bytes
+
+        attached_files.append({
+            "id": uuid.uuid4().hex[:10],
+            "fileName": safe_name,
+            "storedName": stored_name,
+            "driveFileId": drive_meta.get("driveFileId", ""),
+            "driveDownloadUrl": drive_meta.get("driveDownloadUrl", ""),
+            "driveViewUrl": drive_meta.get("driveViewUrl", ""),
+            "mimeType": f.mimeType or "application/octet-stream",
+            "fileSize": file_size,
+        })
+
+    note_id = _save_note_record(user, req.title, valid_subjects, valid_categories, req.notes, attached_files)
+    return {"ok": True, "id": note_id, "filesCount": len(attached_files)}
+
+
+@app.post("/api/notes/upload")
+def upload_shared_note(req: NoteUploadReq, user: Dict[str, Any] = Depends(require_user)):
+    """Legacy single-file endpoint kept for backward compatibility."""
+    bundle_req = NoteBundleProxyReq(
+        title=req.title,
+        subject=req.subject,
+        subjects=req.subjects,
+        category=req.category,
+        categories=req.categories,
+        notes=req.notes,
+        files=[NoteProxyFileItem(fileName=req.fileName, mimeType=req.mimeType, dataBase64=req.dataBase64)],
+    )
+    return upload_shared_note_bundle_proxy(bundle_req, user)
 
 
 @app.get("/api/notes/download/{note_id}")
 def download_shared_note(
     note_id: str,
     mode: str = Query(default=""),
+    fileIndex: int = Query(default=0),
     user: Dict[str, Any] = Depends(require_user),
 ):
     notes = _read_json(SHARED_NOTES_FILE, [])
@@ -3698,11 +4304,14 @@ def download_shared_note(
     if not target:
         raise HTTPException(status_code=404, detail="Shared file not found.")
 
-    # All signed-in students across sections can download any uploaded note
+    n_files = _normalize_note_files(target)
+    if fileIndex < 0 or fileIndex >= len(n_files):
+        raise HTTPException(status_code=404, detail="Requested attachment index not found.")
+    file_entry = n_files[fileIndex]
 
-    drive_url = str(target.get("driveDownloadUrl") or "").strip()
-    if not drive_url and target.get("driveFileId"):
-        drive_url = f"https://drive.google.com/uc?export=download&id={target['driveFileId']}"
+    drive_url = str(file_entry.get("driveDownloadUrl") or "").strip()
+    if not drive_url and file_entry.get("driveFileId"):
+        drive_url = f"https://drive.google.com/uc?export=download&id={file_entry['driveFileId']}"
 
     my_prn = str(user["prn"]).strip()
     up_prn = str(target.get("uploaderPrn") or "").strip()
@@ -3742,7 +4351,7 @@ def download_shared_note(
             },
         )
 
-    stored_name = target.get("storedName", "")
+    stored_name = file_entry.get("storedName", "")
     fpath = UPLOADS_DIR / stored_name
     if not fpath.exists() and stored_name:
         remote_bytes = _sb_storage_download(stored_name)
@@ -3755,10 +4364,10 @@ def download_shared_note(
         raise HTTPException(status_code=404, detail="File missing on server.")
 
     _award_credit()
-    safe = re.sub(r'[\x00-\x1f\\/:*?"<>|]', "_", target.get("fileName") or "file").strip() or "file"
+    safe = re.sub(r'[\x00-\x1f\\/:*?"<>|]', "_", file_entry.get("fileName") or "file").strip() or "file"
     return Response(
         content=fpath.read_bytes(),
-        media_type=target.get("mimeType") or "application/octet-stream",
+        media_type=file_entry.get("mimeType") or "application/octet-stream",
         headers={
             "Content-Disposition": f"attachment; filename*=UTF-8''{quote(safe)}",
             "X-Helper-Credit-Awarded": "5" if awarded else "0",
@@ -3778,21 +4387,23 @@ def delete_shared_note(note_id: str, user: Dict[str, Any] = Depends(require_user
         is_sec_cr = user["role"] == "cr" and n_sec == normalize_section(user["section"])
         if not is_owner and not is_sec_cr and user["role"] != "admin":
             raise HTTPException(status_code=403, detail="Only the uploader, section CR, or Admin can delete this.")
-        stored_name = target.get("storedName", "")
-        drive_fid = str(target.get("driveFileId") or "").strip()
+        n_files = _normalize_note_files(target)
         notes = [n for n in notes if n.get("id") != note_id]
         _write_json(SHARED_NOTES_FILE, notes)
 
-    fpath = UPLOADS_DIR / stored_name
-    if stored_name and fpath.exists():
-        try:
-            fpath.unlink()
-        except Exception:
-            pass
-    if drive_fid:
-        threading.Thread(target=_gdrive_delete, args=(drive_fid,), daemon=True).start()
-    elif stored_name:
-        threading.Thread(target=_sb_storage_delete, args=(stored_name,), daemon=True).start()
+    for f in n_files:
+        stored_name = f.get("storedName", "")
+        fpath = UPLOADS_DIR / stored_name
+        if stored_name and fpath.exists():
+            try:
+                fpath.unlink()
+            except Exception:
+                pass
+        drive_fid = str(f.get("driveFileId") or "").strip()
+        if drive_fid:
+            threading.Thread(target=_gdrive_delete, args=(drive_fid,), daemon=True).start()
+        elif stored_name:
+            threading.Thread(target=_sb_storage_delete, args=(stored_name,), daemon=True).start()
     return {"ok": True}
 
 

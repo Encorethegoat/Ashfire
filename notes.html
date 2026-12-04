@@ -26,26 +26,50 @@
       </div>
     </div>
 
-    <!-- Upload Form Card -->
+    <!-- Multi-File, Multi-Subject, Multi-Category Upload Form Card -->
     <div class="bento-card card-yellow" style="margin-bottom:18px;">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-        <h3 style="font-size:17px;">Upload Document</h3>
-        <span class="tag neutral">5 Credits / Download</span>
+        <h3 style="font-size:17px;">Upload Study Material</h3>
+        <span class="tag neutral">Up to 10 Files · 100 MB / File</span>
       </div>
-      <form id="uploadForm" onsubmit="uploadNote(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:10px;">
-        <input id="nTitle" placeholder="Document title" required>
-        <input id="nSubj" list="subjectSuggestions" placeholder="Subject" required><datalist id="subjectSuggestions"></datalist>
-        <select id="nCat">
-          <option value="Notes">Notes</option>
-          <option value="Assignment">Assignment</option>
-          <option value="Lab Manual">Lab Manual</option>
-          <option value="PYQ / Exam">PYQ / Exam</option>
-        </select>
-        <input id="nFile" type="file" accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.txt,.md,.zip,.py,.c,.cpp,.h,.java,.js,.css,.sql" required style="padding:8px;">
-        <input id="nDesc" placeholder="Description (optional)" style="grid-column:1 / -1;">
+      <form id="uploadForm" onsubmit="uploadNote(event)" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,220px),1fr));gap:12px;">
+        <input id="nTitle" placeholder="Post title (e.g. Unit 3 Solved + Unsolved Set)" required style="grid-column:1 / -1;">
+
+        <!-- Strict Option-Only Multi-Select Subjects -->
+        <div class="chip-picker-group">
+          <div class="mono chip-picker-label">SUBJECTS (TAP ONE OR MORE — OPTION ONLY)</div>
+          <div id="subjPickerRow" class="chip-picker-row"></div>
+        </div>
+
+        <!-- Strict Option-Only Multi-Select Categories -->
+        <div class="chip-picker-group">
+          <div class="mono chip-picker-label">CATEGORIES (TAP ONE OR MORE)</div>
+          <div id="catPickerRow" class="chip-picker-row"></div>
+        </div>
+
+        <input id="nFile" type="file" multiple accept=".pdf,.png,.jpg,.jpeg,.webp,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.txt,.md,.zip,.py,.c,.cpp,.h,.java,.js,.css,.sql" onchange="onFilesPicked(this)" style="padding:8px;">
+        <input id="nDesc" placeholder="Description (optional)">
+
+        <!-- Selected Files Queue -->
+        <div id="fileQueueBox" class="file-queue-list" style="display:none;"></div>
+
+        <!-- Live Upload Progress Bar -->
+        <div id="uploadProgWrap" class="upload-progress-wrap" style="display:none;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+            <span id="uploadProgLabel" class="mono" style="font-size:11px;font-weight:800;">Preparing upload...</span>
+            <span id="uploadProgPct" class="mono" style="font-size:11px;font-weight:800;">0%</span>
+          </div>
+          <div class="upload-progress-track">
+            <div id="uploadProgFill" class="upload-progress-fill"></div>
+          </div>
+        </div>
+
         <div style="grid-column:1 / -1;display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
-          <span class="mono" style="font-size:11px;font-weight:800;">Max 10 MB (PDF, Docs, Images, ZIP, Code) · Visible to all students</span>
-          <button id="uploadBtn" type="submit" class="btn btn-mint">Upload File</button>
+          <span class="mono" style="font-size:11px;font-weight:800;">Select multiple files, subjects &amp; categories · Visible to all classes</span>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('nFile').click()">+ Add Files</button>
+            <button id="uploadBtn" type="submit" class="btn btn-mint">Upload</button>
+          </div>
         </div>
       </form>
     </div>
@@ -60,18 +84,17 @@
       </button>
     </div>
 
-    <!-- Filter Bar -->
+    <!-- Filter Bar (Search + Subject + Category + Section) -->
     <div class="bento-card filter-bar" style="margin-bottom:16px;">
-      <input id="searchNotes" placeholder="Search title, subject, section, or uploader" oninput="renderNotes()">
-      <select id="secFilter" onchange="selectNotesSection(this.value)" style="max-width:210px;"></select>
-      <select id="catFilter" onchange="renderNotes()">
-        <option value="ALL">All Categories</option>
-        <option value="Notes">Notes</option>
-        <option value="Assignment">Assignment</option>
-        <option value="Lab Manual">Lab Manual</option>
-        <option value="PYQ / Exam">PYQ / Exam</option>
+      <input id="searchNotes" placeholder="Search title, ACM/COA/FWT, filename, or uploader" oninput="renderNotes()">
+      <select id="subjFilter" onchange="renderNotes()" style="max-width:190px;">
+        <option value="ALL">All Subjects</option>
       </select>
-      <span id="notesCount" class="tag yellow" style="margin-left:auto;">0 files</span>
+      <select id="catFilter" onchange="renderNotes()" style="max-width:180px;">
+        <option value="ALL">All Categories</option>
+      </select>
+      <select id="secFilter" onchange="selectNotesSection(this.value)" style="max-width:200px;"></select>
+      <span id="notesCount" class="tag yellow" style="margin-left:auto;">0 posts</span>
     </div>
 
     <div id="notesList" style="display:flex;flex-direction:column;gap:12px;"></div>
@@ -79,7 +102,15 @@
 
 <script>
   const state = Portal.requireAuth();
+  const MAX_FILES_PER_NOTE = 10;
+  const MAX_DIRECT_BYTES = 100 * 1024 * 1024;
+
   let allNotes = [];
+  let catalogSubjects = [];
+  let catalogCategories = ["Notes", "Assignment", "Lab Manual", "PYQ / Exam", "Textbook", "Reference"];
+  let selectedSubjects = new Set();
+  let selectedCategories = new Set(["Notes"]);
+  let selectedFiles = [];
   let userSection = Portal.getSection() || "I";
   let currentSection = "ALL";
   let sectionsInitialized = false;
@@ -88,7 +119,116 @@
     Portal.mountMobileDock("notes");
     const initQ = new URLSearchParams(window.location.search).get("q");
     if (initQ) document.getElementById("searchNotes").value = initQ;
+    renderCategoryPicker();
     loadNotes("ALL");
+  }
+
+  function renderSubjectPicker() {
+    const row = document.getElementById("subjPickerRow");
+    if (!row) return;
+    const isAll = selectedSubjects.has("ALL");
+    const allChip = `<button type="button" class="pick-chip all-chip ${isAll ? 'selected' : ''}" data-code="ALL" title="Tag with All Subjects (e.g. combined textbooks)" onclick="toggleSubjectChip('ALL')">All Subjects</button>`;
+    const subjChips = catalogSubjects.map(s => {
+      const active = !isAll && selectedSubjects.has(s.code);
+      return `<button type="button" class="pick-chip ${active ? 'selected' : ''}" data-code="${Portal.escapeHtml(s.code)}" title="${Portal.escapeHtml(s.code)} — ${Portal.escapeHtml(s.name)}" onclick="toggleSubjectChip(this.dataset.code)">${Portal.escapeHtml(s.short)}</button>`;
+    }).join("");
+    row.innerHTML = allChip + subjChips;
+  }
+
+  function toggleSubjectChip(code) {
+    if (code === "ALL") {
+      if (selectedSubjects.has("ALL")) {
+        selectedSubjects.clear();
+      } else {
+        selectedSubjects.clear();
+        selectedSubjects.add("ALL");
+      }
+    } else {
+      selectedSubjects.delete("ALL");
+      if (selectedSubjects.has(code)) {
+        selectedSubjects.delete(code);
+      } else {
+        selectedSubjects.add(code);
+      }
+    }
+    renderSubjectPicker();
+  }
+
+  function renderCategoryPicker() {
+    const row = document.getElementById("catPickerRow");
+    if (!row) return;
+    row.innerHTML = catalogCategories.map(cat => {
+      const active = selectedCategories.has(cat);
+      return `<button type="button" class="pick-chip cat-chip ${active ? 'selected' : ''}" data-cat="${Portal.escapeHtml(cat)}" onclick="toggleCategoryChip(this.dataset.cat)">${Portal.escapeHtml(cat)}</button>`;
+    }).join("");
+  }
+
+  function toggleCategoryChip(cat) {
+    if (selectedCategories.has(cat)) {
+      selectedCategories.delete(cat);
+    } else {
+      selectedCategories.add(cat);
+    }
+    renderCategoryPicker();
+  }
+
+  function onFilesPicked(input) {
+    const picked = Array.from(input.files || []);
+    if (!picked.length) return;
+    for (const f of picked) {
+      if (f.size <= 0) {
+        Portal.toast(`'${f.name}' is empty and was skipped.`, "warn");
+        continue;
+      }
+      if (f.size > MAX_DIRECT_BYTES) {
+        Portal.toast(`'${f.name}' exceeds the 100 MB per-file limit.`, "warn");
+        continue;
+      }
+      if (selectedFiles.length >= MAX_FILES_PER_NOTE) {
+        Portal.toast(`Maximum ${MAX_FILES_PER_NOTE} files per upload post.`, "warn");
+        break;
+      }
+      const dup = selectedFiles.some(x => x.name === f.name && x.size === f.size && x.lastModified === f.lastModified);
+      if (!dup) selectedFiles.push(f);
+    }
+    input.value = "";
+    renderSelectedFiles();
+  }
+
+  function removeQueuedFile(idx) {
+    selectedFiles.splice(idx, 1);
+    renderSelectedFiles();
+  }
+
+  function renderSelectedFiles() {
+    const box = document.getElementById("fileQueueBox");
+    if (!selectedFiles.length) {
+      box.style.display = "none";
+      box.innerHTML = "";
+      return;
+    }
+    const totalBytes = selectedFiles.reduce((acc, f) => acc + (f.size || 0), 0);
+    box.style.display = "flex";
+    box.innerHTML =
+      `<div class="mono" style="font-size:10.5px;font-weight:800;">ATTACHED FILES (${selectedFiles.length}/${MAX_FILES_PER_NOTE}) · TOTAL ${formatSize(totalBytes)}</div>` +
+      selectedFiles.map((f, idx) => `
+        <div class="file-queue-chip">
+          <span class="mono" style="min-width:0;flex:1;overflow-wrap:anywhere;">${idx + 1}. ${Portal.escapeHtml(f.name)} (${formatSize(f.size)})</span>
+          <button type="button" class="file-queue-remove" aria-label="Remove file" onclick="removeQueuedFile(${idx})">&times;</button>
+        </div>
+      `).join("");
+  }
+
+  function setProgress(visible, label = "", pct = 0) {
+    const wrap = document.getElementById("uploadProgWrap");
+    if (!wrap) return;
+    wrap.style.display = visible ? "block" : "none";
+    if (visible) {
+      document.getElementById("uploadProgLabel").textContent = label;
+      const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+      document.getElementById("uploadProgPct").textContent = `${clamped}%`;
+      document.getElementById("uploadProgFill").style.width = `${clamped}%`;
+    }
   }
 
   function selectNotesSection(sec) {
@@ -112,6 +252,26 @@
       const counts = res.sectionCounts || {};
       const sections = res.sections || [];
 
+      if (Array.isArray(res.subjects) && res.subjects.length) {
+        catalogSubjects = res.subjects;
+        renderSubjectPicker();
+        const sf = document.getElementById("subjFilter");
+        const prevSf = sf.value;
+        sf.innerHTML = `<option value="ALL">All Subjects</option>` +
+          catalogSubjects.map(s => `<option value="${Portal.escapeHtml(s.code)}">${Portal.escapeHtml(s.short)} (${Portal.escapeHtml(s.code)})</option>`).join("");
+        if ([...sf.options].some(o => o.value === prevSf)) sf.value = prevSf;
+      }
+
+      if (Array.isArray(res.categories) && res.categories.length) {
+        catalogCategories = res.categories;
+        renderCategoryPicker();
+        const cf = document.getElementById("catFilter");
+        const prevCf = cf.value;
+        cf.innerHTML = `<option value="ALL">All Categories</option>` +
+          catalogCategories.map(c => `<option value="${Portal.escapeHtml(c)}">${Portal.escapeHtml(c)}</option>`).join("");
+        if ([...cf.options].some(o => o.value === prevCf)) cf.value = prevCf;
+      }
+
       document.getElementById("cntAllNotes").textContent = res.totalAll || allNotes.length;
       document.getElementById("cntMySecNotes").textContent = counts[userSection] || 0;
       document.getElementById("btnAllNotes").classList.toggle("active", currentSection === "ALL");
@@ -127,10 +287,6 @@
         sectionsInitialized = true;
       }
 
-      const dl = document.getElementById("subjectSuggestions");
-      if (dl && !dl.children.length && (res.subjects || []).length) {
-        dl.innerHTML = res.subjects.map(s => `<option value="${Portal.escapeHtml(s.code)} — ${Portal.escapeHtml(s.name)}">`).join("");
-      }
       renderNotes();
     } catch (e) {
       document.getElementById("notesList").innerHTML = `<div class="bento-card">${Portal.escapeHtml(e.message)}</div>`;
@@ -146,23 +302,46 @@
 
   function renderNotes() {
     const q = (document.getElementById("searchNotes").value || "").trim().toLowerCase();
-    const cat = document.getElementById("catFilter").value;
+    const subjF = document.getElementById("subjFilter").value;
+    const catF = document.getElementById("catFilter").value;
+
     const filtered = allNotes.filter(n => {
-      if (cat !== "ALL" && n.category !== cat) return false;
+      const cats = (n.categories && n.categories.length) ? n.categories : [n.category || "Notes"];
+      const subjs = (n.subjects && n.subjects.length) ? n.subjects : [];
+      const sTags = (n.subjectTags && n.subjectTags.length) ? n.subjectTags : [];
+
+      if (catF !== "ALL" && !cats.includes(catF)) return false;
+      if (subjF !== "ALL" && !subjs.includes("ALL") && !subjs.includes(subjF)) return false;
       if (!q) return true;
+
+      const fileNames = (n.files || []).map(f => f.fileName || "").join(" ").toLowerCase();
+      const subjSearch = sTags.map(t => `${t.short} ${t.code} ${t.name}`).join(" ").toLowerCase();
+      const catSearch = cats.join(" ").toLowerCase();
       return (
         (n.title || "").toLowerCase().includes(q) ||
         (n.subject || "").toLowerCase().includes(q) ||
+        subjSearch.includes(q) ||
+        catSearch.includes(q) ||
         (n.section || "").toLowerCase().includes(q) ||
         (n.uploaderName || "").toLowerCase().includes(q) ||
         (n.uploaderPrn || "").toLowerCase().includes(q) ||
-        (n.fileName || "").toLowerCase().includes(q)
+        (n.fileName || "").toLowerCase().includes(q) ||
+        fileNames.includes(q)
       );
     });
 
-    document.getElementById("notesCount").textContent = `${filtered.length} files`;
+    document.getElementById("notesCount").textContent = `${filtered.length} ${filtered.length === 1 ? "post" : "posts"}`;
     document.getElementById("notesList").innerHTML = filtered.length
       ? filtered.map((n, idx) => {
+          const files = (n.files && n.files.length)
+            ? n.files
+            : [{ index: 0, fileName: n.fileName || "file", fileSize: n.fileSize || 0 }];
+          const isMulti = files.length > 1;
+          const sTags = (n.subjectTags && n.subjectTags.length)
+            ? n.subjectTags
+            : [{ code: "", short: n.subject || "SUBJ", name: n.subject || "" }];
+          const cats = (n.categories && n.categories.length) ? n.categories : [n.category || "Notes"];
+
           const dlListHtml = n.isOwner || (n.downloaders && n.downloaders.length)
             ? `
               <div id="dlBox-${idx}" style="display:none;margin-top:12px;padding-top:12px;border-top:2px dashed var(--border);">
@@ -180,6 +359,29 @@
               </div>`
             : "";
 
+          const filesBlockHtml = isMulti
+            ? `
+              ${n.notes ? `<div class="mono" style="font-size:11.5px;color:var(--muted);font-weight:700;">${Portal.escapeHtml(n.notes)}</div>` : ""}
+              <div class="note-files-list">
+                ${files.map(f => `
+                  <div class="note-file-row">
+                    <div class="mono note-file-meta">
+                      ${Portal.escapeHtml(f.fileName)} ${f.fileSize ? '(' + formatSize(f.fileSize) + ')' : ''}
+                    </div>
+                    <button type="button" class="btn btn-mint btn-sm"
+                      data-id="${Portal.escapeHtml(n.id)}"
+                      data-index="${f.index}"
+                      data-name="${Portal.escapeHtml(f.fileName)}"
+                      onclick="downloadNoteFromBtn(this)">Download</button>
+                  </div>
+                `).join("")}
+              </div>`
+            : `
+              <div class="mono note-file-strip">
+                <span style="font-weight:700;">${Portal.escapeHtml(files[0].fileName)} ${files[0].fileSize ? '(' + formatSize(files[0].fileSize) + ')' : ''}</span>
+                ${n.notes ? `<span style="color:var(--muted);">${Portal.escapeHtml(n.notes)}</span>` : ""}
+              </div>`;
+
           const profileHref = `/profile?prn=${encodeURIComponent(n.uploaderPrn)}`;
           return `
             <div class="bento-card note-card">
@@ -190,9 +392,10 @@
                 <div class="note-card-info">
                   <div class="note-title">${Portal.escapeHtml(n.title)}</div>
                   <div class="note-tags-row">
-                    <span class="tag">${Portal.escapeHtml(n.category)}</span>
+                    ${sTags.map(t => `<span class="tag ${t.code === 'ALL' ? 'tag-subject-all' : 'tag-subject'}" title="${Portal.escapeHtml(t.code ? t.code + ' — ' + t.name : t.name)}">${Portal.escapeHtml(t.short)}</span>`).join("")}
+                    ${cats.map(c => `<span class="tag">${Portal.escapeHtml(c)}</span>`).join("")}
                     <span class="tag yellow">SEC ${Portal.escapeHtml(n.section || "I")}</span>
-                    <span class="tag neutral">${Portal.escapeHtml(n.subject)}</span>
+                    ${isMulti ? `<span class="tag safe">${files.length} FILES</span>` : ""}
                   </div>
                   <div class="mono note-uploader-row">
                     <span>By <a href="${profileHref}" style="text-decoration:underline;font-weight:800;color:var(--text);">${Portal.escapeHtml(n.uploaderName)}</a> (${Portal.escapeHtml(n.uploaderPrn)})</span>
@@ -202,24 +405,21 @@
                 </div>
               </div>
 
-              <div class="mono note-file-strip">
-                <span style="font-weight:700;">${Portal.escapeHtml(n.fileName)} ${n.fileSize ? '(' + formatSize(n.fileSize) + ')' : ''}</span>
-                ${n.notes ? `<span style="color:var(--muted);">${Portal.escapeHtml(n.notes)}</span>` : ""}
-              </div>
+              ${filesBlockHtml}
 
               <div class="note-actions-bar">
                 ${n.isOwner || (n.downloaders && n.downloaders.length)
                   ? `<button class="btn btn-cyan btn-sm" onclick="toggleDownloaders(${idx})">Downloads (${n.downloadCount})</button>`
                   : `<span class="tag safe">${n.downloadCount} downloads</span>`}
-                <button class="btn btn-mint btn-sm" data-id="${Portal.escapeHtml(n.id)}" data-name="${Portal.escapeHtml(n.fileName)}" onclick="downloadNoteFromBtn(this)">
-                  Download
-                </button>
+                ${!isMulti
+                  ? `<button class="btn btn-mint btn-sm" data-id="${Portal.escapeHtml(n.id)}" data-index="0" data-name="${Portal.escapeHtml(files[0].fileName)}" onclick="downloadNoteFromBtn(this)">Download</button>`
+                  : `<span class="mono" style="font-size:11px;font-weight:800;color:var(--muted);">Total ${formatSize(n.fileSize)}</span>`}
                 ${n.canDelete ? `<button class="btn btn-danger btn-sm" data-id="${Portal.escapeHtml(n.id)}" onclick="deleteNote(this.dataset.id)">Delete</button>` : ""}
               </div>
               ${dlListHtml}
             </div>`;
         }).join("")
-      : `<div class="bento-card" style="text-align:center;color:var(--muted);font-weight:700;">No documents uploaded yet for this filter.</div>`;
+      : `<div class="bento-card" style="text-align:center;color:var(--muted);font-weight:700;">No documents match this filter yet.</div>`;
   }
 
   function toggleDownloaders(idx) {
@@ -228,58 +428,165 @@
     el.style.display = el.style.display === "none" ? "block" : "none";
   }
 
-  function readFileAsBase64(file) {
+  function readBlobAsBase64(blob) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () => resolve(reader.result);
+      reader.onload = () => {
+        const res = String(reader.result || "");
+        resolve(res.includes(",") ? res.split(",", 2)[1] : res);
+      };
       reader.onerror = () => reject(new Error("Could not read file."));
-      reader.readAsDataURL(file);
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  function putFileDirectToDrive(uploadUrl, file, mimeType, onProgress) {
+    return new Promise((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("PUT", uploadUrl, true);
+      xhr.setRequestHeader("Content-Type", mimeType || "application/octet-stream");
+      xhr.upload.onprogress = (ev) => {
+        if (ev.lengthComputable && onProgress) {
+          onProgress(ev.loaded, ev.total);
+        }
+      };
+      xhr.onload = () => {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            const parsed = JSON.parse(xhr.responseText || "{}");
+            if (parsed && parsed.id) return resolve(String(parsed.id));
+          } catch {}
+          reject(new Error("Google Drive did not return a file ID."));
+        } else {
+          reject(new Error(`Google Drive upload failed (HTTP ${xhr.status}).`));
+        }
+      };
+      xhr.onerror = () => reject(new Error("Direct Google Drive upload blocked or network interrupted."));
+      xhr.send(file);
     });
   }
 
   async function uploadNote(e) {
     e.preventDefault();
-    const fileInput = document.getElementById("nFile");
-    const file = fileInput.files[0];
-    if (!file) return Portal.toast("Select a file to upload.", "warn");
-    if (file.size > 10 * 1024 * 1024) return Portal.toast("File exceeds the 10 MB limit.", "warn");
+    const subjArr = Array.from(selectedSubjects);
+    const catArr = Array.from(selectedCategories);
+
+    if (!subjArr.length) {
+      return Portal.toast("Tap at least one subject (or All Subjects).", "warn");
+    }
+    if (!catArr.length) {
+      return Portal.toast("Tap at least one category (e.g. Notes, Assignment).", "warn");
+    }
+    if (!selectedFiles.length) {
+      return Portal.toast("Select at least one file to upload.", "warn");
+    }
+
+    const title = document.getElementById("nTitle").value.trim();
+    const notesDesc = document.getElementById("nDesc").value.trim();
 
     const btn = document.getElementById("uploadBtn");
     btn.disabled = true;
     btn.textContent = "Uploading...";
+    setProgress(true, "Validating files...", 5);
+
     try {
-      const b64 = await readFileAsBase64(file);
-      await Portal.api("/api/notes/upload", {
+      const metaList = [];
+      for (const f of selectedFiles) {
+        const headB64 = await readBlobAsBase64(f.slice(0, 32));
+        metaList.push({
+          fileName: f.name,
+          mimeType: f.type || "application/octet-stream",
+          fileSize: f.size,
+          headBase64: headB64
+        });
+      }
+
+      const initRes = await Portal.api("/api/notes/upload-init", {
         method: "POST",
-        body: {
-          title: document.getElementById("nTitle").value.trim(),
-          subject: document.getElementById("nSubj").value.trim(),
-          category: document.getElementById("nCat").value,
-          notes: document.getElementById("nDesc").value.trim(),
-          fileName: file.name,
-          mimeType: file.type || "application/octet-stream",
-          dataBase64: b64
-        }
+        body: { title, subjects: subjArr, categories: catArr, notes: notesDesc, files: metaList }
       });
+
+      if (initRes.mode === "direct" && initRes.uploadToken && Array.isArray(initRes.uploads)) {
+        const totalBytes = selectedFiles.reduce((a, f) => a + f.size, 0) || 1;
+        let completedBytes = 0;
+        const uploadedFiles = [];
+
+        for (const u of initRes.uploads) {
+          const fileObj = selectedFiles[u.index];
+          setProgress(true, `Uploading ${u.index + 1}/${initRes.uploads.length}: ${fileObj.name}`, (completedBytes / totalBytes) * 90 + 5);
+          const driveFileId = await putFileDirectToDrive(
+            u.uploadUrl,
+            fileObj,
+            u.mimeType,
+            (loaded) => {
+              const overallPct = 5 + ((completedBytes + loaded) / totalBytes) * 88;
+              setProgress(true, `Uploading ${u.index + 1}/${initRes.uploads.length}: ${fileObj.name}`, overallPct);
+            }
+          );
+          completedBytes += fileObj.size;
+          uploadedFiles.push({ index: u.index, driveFileId });
+        }
+
+        setProgress(true, "Finalizing sharing links...", 96);
+        await Portal.api("/api/notes/upload-finalize", {
+          method: "POST",
+          body: { uploadToken: initRes.uploadToken, uploadedFiles }
+        });
+        setProgress(true, "Done!", 100);
+      } else {
+        const maxProxy = Number(initRes.maxProxyBytes || (15 * 1024 * 1024));
+        const tooBig = selectedFiles.find(f => f.size > maxProxy);
+        if (tooBig) {
+          throw new Error(`'${tooBig.name}' exceeds the 15 MB proxy limit. Deploy gdrive_bridge_v2.gs in Apps Script to unlock 100 MB direct uploads.`);
+        }
+        const proxyFiles = [];
+        for (let i = 0; i < selectedFiles.length; i++) {
+          const f = selectedFiles[i];
+          setProgress(true, `Encoding ${i + 1}/${selectedFiles.length}: ${f.name}`, 10 + (i / selectedFiles.length) * 40);
+          const b64 = await readBlobAsBase64(f);
+          proxyFiles.push({
+            fileName: f.name,
+            mimeType: f.type || "application/octet-stream",
+            dataBase64: b64
+          });
+        }
+        setProgress(true, `Uploading ${proxyFiles.length} file${proxyFiles.length === 1 ? "" : "s"}...`, 70);
+        await Portal.api("/api/notes/upload-bundle", {
+          method: "POST",
+          body: { title, subjects: subjArr, categories: catArr, notes: notesDesc, files: proxyFiles }
+        });
+        setProgress(true, "Done!", 100);
+      }
+
       e.target.reset();
-      Portal.toast("File uploaded and shared with all classes.", "success");
+      selectedFiles = [];
+      selectedSubjects.clear();
+      selectedCategories = new Set(["Notes"]);
+      renderSelectedFiles();
+      renderSubjectPicker();
+      renderCategoryPicker();
+      Portal.toast("Files uploaded and shared with all classes.", "success");
       await loadNotes(currentSection);
     } catch (ex) {
-      Portal.toast(ex.message || "Action failed.", "error", 4500);
+      Portal.toast(ex.message || "Upload failed.", "error", 5500);
     } finally {
       btn.disabled = false;
-      btn.textContent = "Upload File";
+      btn.textContent = "Upload";
+      setTimeout(() => setProgress(false), 600);
     }
   }
 
-  function downloadNoteFromBtn(btn) { return downloadNote(btn.dataset.id, btn.dataset.name, btn); }
+  function downloadNoteFromBtn(btn) {
+    const idx = Number(btn.dataset.index || 0);
+    return downloadNote(btn.dataset.id, btn.dataset.name, idx, btn);
+  }
 
-  async function downloadNote(id, fileName, btn) {
+  async function downloadNote(id, fileName, fileIndex, btn) {
     const prev = btn.textContent;
     btn.disabled = true;
-    btn.textContent = "Downloading...";
+    btn.textContent = "...";
     try {
-      const r = await fetch(`/api/notes/download/${encodeURIComponent(id)}?mode=link`, {
+      const r = await fetch(`/api/notes/download/${encodeURIComponent(id)}?mode=link&fileIndex=${encodeURIComponent(fileIndex)}`, {
         headers: { "Authorization": `Bearer ${Portal.getToken()}` }
       });
       if (!r.ok) {
@@ -304,7 +611,7 @@
         if (awarded) loadNotes(currentSection);
       }
     } catch (ex) {
-      Portal.toast(ex.message || "Action failed.", "error", 4500);
+      Portal.toast(ex.message || "Download failed.", "error", 4500);
     } finally {
       btn.disabled = false;
       btn.textContent = prev;
@@ -312,13 +619,13 @@
   }
 
   async function deleteNote(id) {
-    const ok = await Portal.confirm("Delete this shared file permanently?", { title: "Delete File", confirmText: "Delete", danger: true });
+    const ok = await Portal.confirm("Delete this shared post and all attached files permanently?", { title: "Delete Post", confirmText: "Delete", danger: true });
     if (!ok) return;
     try {
       await Portal.api(`/api/notes/${encodeURIComponent(id)}`, { method: "DELETE" });
-      Portal.toast("File deleted.", "info");
+      Portal.toast("Post deleted.", "info");
       loadNotes(currentSection);
-    } catch (ex) { Portal.toast(ex.message || "Could not delete file.", "error"); }
+    } catch (ex) { Portal.toast(ex.message || "Could not delete post.", "error"); }
   }
 </script>
 </body>

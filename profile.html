@@ -282,17 +282,40 @@
 
     const uploads = p.uploads || [];
     document.getElementById("pNotesList").innerHTML = uploads.length
-      ? uploads.map(n => `
-          <div class="item-row">
-            <div class="item-main">
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
-                <strong style="font-size:13px;">${Portal.escapeHtml(n.title)}</strong>
-                <span class="tag neutral" style="font-size:9.5px;padding:2px 6px;">${Portal.escapeHtml(n.category || "Notes")}</span>
+      ? uploads.map(n => {
+          const files = (n.files && n.files.length)
+            ? n.files
+            : [{ index: 0, fileName: n.fileName || "file", fileSize: n.fileSize || 0 }];
+          const isMulti = files.length > 1;
+          const sTags = (n.subjectTags && n.subjectTags.length) ? n.subjectTags : [{ code: "", short: n.subject || "SUBJ", name: n.subject || "" }];
+          const cats = (n.categories && n.categories.length) ? n.categories : [n.category || "Notes"];
+          return `
+          <div class="item-row" style="flex-direction:column;align-items:stretch;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+              <div class="item-main">
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  <strong style="font-size:13px;">${Portal.escapeHtml(n.title)}</strong>
+                  ${sTags.map(t => `<span class="tag ${t.code === 'ALL' ? 'tag-subject-all' : 'tag-subject'}" style="font-size:9.5px;padding:2px 7px;" title="${Portal.escapeHtml(t.name)}">${Portal.escapeHtml(t.short)}</span>`).join("")}
+                  ${cats.map(c => `<span class="tag neutral" style="font-size:9.5px;padding:2px 6px;">${Portal.escapeHtml(c)}</span>`).join("")}
+                  ${isMulti ? `<span class="tag safe" style="font-size:9.5px;padding:2px 6px;">${files.length} FILES</span>` : ""}
+                </div>
+                <div class="mono" style="font-size:11px;color:var(--muted);margin-top:3px;">${n.downloadCount || 0} downloads</div>
               </div>
-              <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(n.subject)} · ${Portal.escapeHtml(n.fileName || "file")} · ${n.downloadCount || 0} downloads</div>
+              ${!isMulti
+                ? `<button type="button" class="btn btn-mint btn-sm" data-id="${Portal.escapeHtml(n.id)}" data-index="0" data-name="${Portal.escapeHtml(files[0].fileName || "note")}" onclick="downloadProfileNoteFromBtn(this)">Download</button>`
+                : ""}
             </div>
-            <button type="button" class="btn btn-mint btn-sm" data-id="${Portal.escapeHtml(n.id)}" data-name="${Portal.escapeHtml(n.fileName || "note")}" onclick="downloadProfileNoteFromBtn(this)">Download</button>
-          </div>`).join("")
+            ${isMulti
+              ? `<div style="display:flex;flex-direction:column;gap:5px;">
+                  ${files.map(f => `
+                    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 8px;border:1.5px solid var(--border);border-radius:8px;background:var(--bg);flex-wrap:wrap;">
+                      <span class="mono" style="font-size:11px;font-weight:700;overflow-wrap:anywhere;flex:1 1 140px;">${Portal.escapeHtml(f.fileName)}</span>
+                      <button type="button" class="btn btn-mint btn-sm" style="min-height:28px;padding:4px 10px;font-size:10.5px;" data-id="${Portal.escapeHtml(n.id)}" data-index="${f.index}" data-name="${Portal.escapeHtml(f.fileName)}" onclick="downloadProfileNoteFromBtn(this)">Download</button>
+                    </div>`).join("")}
+                </div>`
+              : ""}
+          </div>`;
+        }).join("")
       : `<div class="mono" style="font-size:12px;color:var(--muted);">No notes uploaded yet.</div>`;
   }
 
@@ -357,14 +380,14 @@
     }
   }
 
-  function downloadProfileNoteFromBtn(btn) { return downloadProfileNote(btn.dataset.id, btn.dataset.name, btn); }
+  function downloadProfileNoteFromBtn(btn) { return downloadProfileNote(btn.dataset.id, btn.dataset.name, Number(btn.dataset.index || 0), btn); }
 
-  async function downloadProfileNote(id, fileName, btn) {
+  async function downloadProfileNote(id, fileName, fileIndex, btn) {
     const prev = btn.textContent;
     btn.disabled = true;
     btn.textContent = "...";
     try {
-      const r = await fetch(`/api/notes/download/${encodeURIComponent(id)}?mode=link`, {
+      const r = await fetch(`/api/notes/download/${encodeURIComponent(id)}?mode=link&fileIndex=${encodeURIComponent(fileIndex)}`, {
         headers: { "Authorization": `Bearer ${Portal.getToken()}` }
       });
       if (!r.ok) {
