@@ -2981,14 +2981,49 @@ def _extract_student_lectures(prn: str, rsvp_today: Optional[Dict[str, Any]] = N
     return today_list, upcoming_list
 
 
-def _student_brief(prn: str, lb_all: Dict[str, Any], profiles: Dict[str, Any], helper_by_prn: Dict[str, Any]) -> Dict[str, Any]:
+def _build_cr_lookup() -> Tuple[set, set]:
+    cr_prns: set = set()
+    cr_emails: set = set()
+    for crs in load_section_crs().values():
+        for c in crs:
+            cp = str(c.get("prn") or "").strip()
+            ce = str(c.get("email") or "").strip().lower()
+            if cp:
+                cr_prns.add(cp)
+            if ce:
+                cr_emails.add(ce)
+    return cr_prns, cr_emails
+
+
+def _fast_role(email: str, prn: str, cr_prns: set, cr_emails: set) -> str:
+    em = str(email or "").strip().lower()
+    p = str(prn or "").strip()
+    if em in ADMIN_EMAILS or p in ADMIN_PRNS:
+        return "admin"
+    if (p and p in cr_prns) or (em and em in cr_emails):
+        return "cr"
+    return "student"
+
+
+def _student_brief(
+    prn: str,
+    lb_all: Dict[str, Any],
+    profiles: Dict[str, Any],
+    helper_by_prn: Dict[str, Any],
+    rec_override: Optional[Dict[str, Any]] = None,
+    cr_lookup: Optional[Tuple[set, set]] = None,
+) -> Dict[str, Any]:
     clean_prn = str(prn or "").strip()
-    rec = find_student_record("", clean_prn) or {}
+    rec = rec_override if rec_override is not None else (find_student_record("", clean_prn) or {})
     lb_e = lb_all.get(clean_prn, {}) if isinstance(lb_all, dict) else {}
     sec = normalize_section(rec.get("section") or lb_e.get("section") or "I")
-    role = resolve_role(rec.get("email", ""), clean_prn)
+    email = str(rec.get("email") or "").strip().lower()
+    if cr_lookup is not None:
+        role = _fast_role(email, clean_prn, cr_lookup[0], cr_lookup[1])
+    else:
+        role = resolve_role(email, clean_prn)
     cand_name = lb_e.get("name") if not _is_prn_like_name(lb_e.get("name")) else rec.get("name")
-    name = _resolve_display_name(cand_name, clean_prn, rec.get("email", ""))
+    name = _resolve_display_name(cand_name, clean_prn, email)
     h = helper_by_prn.get(clean_prn, {})
     prof = profiles.get(clean_prn, {}) if isinstance(profiles, dict) else {}
     return {
@@ -5169,6 +5204,12 @@ def get_friends_hub(user: Dict[str, Any] = Depends(require_user)):
     lb_all = _read_json(LEADERBOARD_FILE, {})
     profiles = load_user_profiles()
     _, helper_by_prn = compute_helper_rankings(None)
+    cr_lookup = _build_cr_lookup()
+    wl_by_prn = {
+        str(s.get("prn") or "").strip(): s
+        for s in load_whitelist().get("students", [])
+        if str(s.get("prn") or "").strip()
+    }
 
     friend_prns = [str(p).strip() for p in (fdb.get("friendships", {}).get(my_prn) or []) if str(p).strip() and str(p).strip() != my_prn]
     my_today, my_upcoming = _extract_student_lectures(my_prn, rsvp_today)
@@ -5177,7 +5218,7 @@ def get_friends_hub(user: Dict[str, Any] = Depends(require_user)):
     friends_by_subj: Dict[str, List[Dict[str, Any]]] = {}
 
     for fprn in friend_prns:
-        brief = _student_brief(fprn, lb_all, profiles, helper_by_prn)
+        brief = _student_brief(fprn, lb_all, profiles, helper_by_prn, rec_override=wl_by_prn.get(fprn, {}), cr_lookup=cr_lookup)
         f_today, f_upcoming = _extract_student_lectures(fprn, rsvp_today)
         for lec in f_today:
             friends_by_subj.setdefault(lec["subjectCode"], []).append({
@@ -5208,12 +5249,12 @@ def get_friends_hub(user: Dict[str, Any] = Depends(require_user)):
         t_prn = str(r.get("toPrn") or "").strip()
         if t_prn == my_prn and f_prn:
             incoming.append({
-                **_student_brief(f_prn, lb_all, profiles, helper_by_prn),
+                **_student_brief(f_prn, lb_all, profiles, helper_by_prn, rec_override=wl_by_prn.get(f_prn, {}), cr_lookup=cr_lookup),
                 "createdAt": r.get("createdAt") or "",
             })
         elif f_prn == my_prn and t_prn:
             outgoing.append({
-                **_student_brief(t_prn, lb_all, profiles, helper_by_prn),
+                **_student_brief(t_prn, lb_all, profiles, helper_by_prn, rec_override=wl_by_prn.get(t_prn, {}), cr_lookup=cr_lookup),
                 "createdAt": r.get("createdAt") or "",
             })
 
@@ -5242,6 +5283,7 @@ def discover_students_for_friends(
     user: Dict[str, Any] = Depends(require_user),
 ):
     my_prn = str(user["prn"]).strip()
+    my_sec = normalize_section(user.get("section") or "I")
     wl_data = load_whitelist()
     students = wl_data.get("students", [])
     sections = wl_data.get("sections", [])
@@ -5249,36 +5291,72 @@ def discover_students_for_friends(
     lb_all = _read_json(LEADERBOARD_FILE, {})
     profiles = load_user_profiles()
     _, helper_by_prn = compute_helper_rankings(None)
+    cr_lookup = _build_cr_lookup()
+
+    # Precompute O(1) friendship relation sets once
+    my_friends_set = {str(p).strip() for p in (fdb.get("friendships", {}).get(my_prn) or []) if str(p).strip()}
+    outgoing_set = {
+        str(r.get("toPrn") or "").strip()
+        for r in fdb.get("requests", [])
+        if str(r.get("fromPrn") or "").strip() == my_prn
+    }
+    incoming_set = {
+        str(r.get("fromPrn") or "").strip()
+        for r in fdb.get("requests", [])
+        if str(r.get("toPrn") or "").strip() == my_prn
+    }
 
     req_sec = (section or "ALL").strip()
     eff_sec = "ALL" if req_sec.upper() == "ALL" else normalize_section(req_sec)
     query = (q or "").strip().lower()
 
-    results = []
-    for s in students:
-        prn = str(s.get("prn") or "").strip()
-        if not prn or prn == my_prn:
-            continue
-        sec = normalize_section(s.get("section") or "I")
+    section_counts: Dict[str, int] = {}
+    seen_prns: set = set()
+    results: List[Dict[str, Any]] = []
+
+    def _add_candidate(prn_val: str, rec_obj: Dict[str, Any]):
+        prn = str(prn_val or "").strip()
+        if not prn or prn == "-" or prn == my_prn or prn in seen_prns:
+            return
+        seen_prns.add(prn)
+        sec = normalize_section(rec_obj.get("section") or "I")
+        section_counts[sec] = section_counts.get(sec, 0) + 1
         if eff_sec != "ALL" and sec != eff_sec:
-            continue
-        brief = _student_brief(prn, lb_all, profiles, helper_by_prn)
+            return
+        brief = _student_brief(prn, lb_all, profiles, helper_by_prn, rec_override=rec_obj, cr_lookup=cr_lookup)
         if query:
             hay = f"{brief['name']} {prn} {brief['rollNo']} {sec} {brief['bio']}".lower()
             if query not in hay:
-                continue
+                return
+        if prn in my_friends_set:
+            f_st = "friends"
+        elif prn in outgoing_set:
+            f_st = "outgoing"
+        elif prn in incoming_set:
+            f_st = "incoming"
+        else:
+            f_st = "none"
         results.append({
             **brief,
-            "friendStatus": _friend_relation(fdb, my_prn, prn),
+            "friendStatus": f_st,
         })
 
-    my_sec = normalize_section(user.get("section") or "I")
+    for s in students:
+        _add_candidate(s.get("prn"), s)
+    # Also include any synced student in leaderboard_cache missing from static whitelist
+    if isinstance(lb_all, dict):
+        for lb_prn, lb_entry in lb_all.items():
+            if isinstance(lb_entry, dict):
+                _add_candidate(lb_prn, lb_entry)
+
     results.sort(key=lambda x: (0 if x["section"] == my_sec else 1, x["name"].lower()))
     return {
         "section": eff_sec,
         "userSection": my_sec,
         "sections": sections,
-        "students": results[:180],
+        "sectionCounts": section_counts,
+        "totalAll": len(seen_prns),
+        "students": results[:200],
         "total": len(results),
     }
 
