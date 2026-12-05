@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#070709">
+<meta name="theme-color" content="#0b1014">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Directory — AshFire</title>
 <link rel="icon" type="image/png" href="/favicon.png">
@@ -60,7 +60,7 @@
   let sectionsInitialized = false;
 
   if (state) {
-    Portal.mountMobileDock("people");
+    Portal.mountMobileDock("friends");
     loadPeople(userSection);
   }
 
@@ -126,6 +126,15 @@
             ${Portal.bioBadgeHtml(p.bioTitle)}
             ${p.helperCredits > 0 ? `<span class="tag orange">${p.helperCredits} pts</span>` : ''}
             ${Portal.instaBadgeHtml(p.instagram)}
+            ${p.friendStatus === 'friends'
+              ? `<span class="rsvp-pill-coming" style="font-size:9.5px;padding:2px 7px;">✓ Friends</span>`
+              : (p.friendStatus === 'outgoing'
+                  ? `<span class="rsvp-pill-pending" style="font-size:9.5px;padding:2px 7px;">Requested</span>`
+                  : (p.friendStatus === 'incoming'
+                      ? `<a href="/friends?tab=requests" class="tag yellow" style="font-size:9.5px;padding:2px 7px;">Accept Req</a>`
+                      : (p.friendStatus !== 'self' && p.prn && p.prn !== '-'
+                          ? `<button type="button" class="inline-edit-chip" data-prn="${Portal.escapeHtml(p.prn)}" onclick="event.stopPropagation(); quickAddFriend(this.dataset.prn, this)">+ Add Friend</button>`
+                          : '')))}
           </div>
         </div>
       </div>`;
@@ -196,6 +205,18 @@
     el.style.display = isOpen ? "none" : "grid";
     const span = hdr.querySelector("span.mono");
     if (span) span.textContent = span.textContent.replace(/[▸▾]/, isOpen ? "▸" : "▾");
+  }
+
+  async function quickAddFriend(prn, btn) {
+    btn.disabled = true;
+    try {
+      const res = await Portal.api("/api/friends/request", { method: "POST", body: { targetPrn: prn } });
+      btn.textContent = res.status === "friends" ? "✓ Friends" : "Requested";
+      Portal.toast(res.status === "friends" ? "You are now friends!" : "Friend request sent.", "success");
+    } catch (ex) {
+      btn.disabled = false;
+      Portal.toast(ex.message || "Could not send request.", "error");
+    }
   }
 </script>
 </body>

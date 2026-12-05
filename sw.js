@@ -1,4 +1,4 @@
-const CACHE_NAME = "ashfire-v25";
+const CACHE_NAME = "ashfire-v26";
 const PRECACHE = [
   "/styles.css",
   "/app_core.js",

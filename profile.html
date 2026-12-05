@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#070709">
+<meta name="theme-color" content="#0b1014">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Profile — AshFire</title>
 <link rel="icon" type="image/png" href="/favicon.png">
@@ -20,37 +20,68 @@
         <a href="/dashboard"><img src="/logo.png" alt="AshFire" class="brand-logo"></a>
         <div>
           <h2 id="pageHeading">My Profile</h2>
-          <div id="pageSub" class="mono" style="font-size:11.5px;color:var(--muted);font-weight:700;">Student profile and uploaded materials.</div>
+          <div id="pageSub" class="mono" style="font-size:11.5px;color:var(--muted);font-weight:700;">Student profile, classes, and uploaded materials.</div>
         </div>
       </div>
       <div class="topbar-actions">
-        <a href="/people" class="btn btn-cyan btn-sm">Directory</a>
-        <a href="/dashboard" class="btn btn-ghost btn-sm">Overview</a>
+        <a href="/friends" class="btn btn-cyan btn-sm">Friends</a>
+        <a href="/leaderboard" class="btn btn-yellow btn-sm">Ranks</a>
+        <a href="/dashboard" class="btn btn-ghost btn-sm">Home</a>
       </div>
     </div>
 
     <div class="panel-grid">
-      <!-- Left: Profile Card -->
+      <!-- Left: Hero Profile Card with INLINE Bio & Instagram Editing -->
       <div class="bento-col">
         <div class="bento-card card-pink" style="text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;">
           <img id="pAvatar" class="squircle-pfp" src="" alt="Avatar">
           <h2 id="pName" style="font-size:20px;word-break:break-word;">LOADING...</h2>
           <div id="pMeta" class="mono" style="font-size:12px;font-weight:800;margin-top:5px;">PRN -</div>
           <div id="pBadges" style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:10px;"></div>
-          <div id="pBioDisplay" style="margin-top:14px;padding:12px 14px;width:100%;background:var(--card);color:var(--text);border:2px solid var(--border);border-radius:14px;font-size:13.5px;font-weight:600;line-height:1.45;text-align:left;">
-            No bio provided.
+
+          <!-- Other student: Add Friend / Requested / Accept / Friends action bar -->
+          <div id="friendActionBar" style="display:none;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:12px;"></div>
+
+          <!-- Display mode: Bio + Instagram (click directly on bio to edit inline if own profile!) -->
+          <div id="inlineDisplayWrap" style="width:100%;">
+            <div id="pBioBox" class="inline-bio-box" onclick="maybeStartInlineEdit()">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+                <span class="mono" style="font-size:10px;font-weight:800;color:var(--muted);">BIO</span>
+                <button id="inlineEditBtn" type="button" class="inline-edit-chip" style="display:none;" onclick="event.stopPropagation(); openInlineEdit();">✎ Edit</button>
+              </div>
+              <div id="pBioDisplay" style="word-break:break-word;">No bio provided.</div>
+            </div>
+            <div id="pInstaWrap" style="margin-top:12px;display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;"></div>
           </div>
-          <div id="pInstaWrap" style="margin-top:12px;"></div>
+
+          <!-- Inline Edit Mode (lives right inside the profile card — no separate card/window!) -->
+          <form id="inlineEditForm" class="inline-edit-form" style="display:none;" onsubmit="saveProfile(event)">
+            <div style="display:flex;justify-content:space-between;align-items:center;">
+              <label class="mono" style="font-size:10.5px;font-weight:800;color:var(--muted);">EDIT BIO</label>
+              <span id="bioCharCount" class="mono" style="font-size:10px;color:var(--muted);">0/180</span>
+            </div>
+            <textarea id="bioInput" rows="3" maxlength="180" placeholder="Write a short bio..." oninput="updateBioCounter()"></textarea>
+            <label class="mono" style="font-size:10.5px;font-weight:800;color:var(--muted);">INSTAGRAM HANDLE OR LINK</label>
+            <input id="instaInput" type="text" placeholder="@username or profile link">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:11.5px;font-weight:700;">
+              <input id="hideOtherSecInput" type="checkbox" style="width:16px;height:16px;accent-color:var(--yellow);">
+              <span>Hide bio &amp; Instagram from other sections</span>
+            </label>
+            <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:4px;">
+              <button type="button" class="btn btn-ghost btn-sm" onclick="cancelInlineEdit()">Cancel</button>
+              <button id="saveBtn" type="submit" class="btn btn-mint btn-sm">Save</button>
+            </div>
+          </form>
         </div>
 
-        <!-- Own Profile Only: App Preferences (Dark/Light Theme, Alerts, Install App) -->
+        <!-- Own Profile Only: App Preferences -->
         <div id="prefsCard" class="bento-card" style="display:none;">
           <h3 style="margin-bottom:10px;font-size:15px;">APP PREFERENCES</h3>
           <div style="display:flex;flex-direction:column;gap:10px;">
             <div class="item-row">
               <div class="item-main">
                 <strong style="font-size:13px;">Appearance</strong>
-                <div class="mono" style="font-size:11px;color:var(--muted);">Switch Dark / Light Neo-Brutalism</div>
+                <div class="mono" style="font-size:11px;color:var(--muted);">Switch Dark / Light theme</div>
               </div>
               <button type="button" class="btn btn-yellow btn-sm" data-theme-toggle onclick="Portal.toggleTheme()">Light Theme</button>
             </div>
@@ -75,6 +106,13 @@
               </div>
               <a href="/cr" class="btn btn-yellow btn-sm">CR Panel</a>
             </div>
+            <div id="adminPrefRow" class="item-row" style="display:none;">
+              <div class="item-main">
+                <strong style="font-size:13px;">Administration</strong>
+                <div class="mono" style="font-size:11px;color:var(--muted);">Manage sections, CRs &amp; broadcasts</div>
+              </div>
+              <a href="/admin" class="btn btn-orange btn-sm">Admin</a>
+            </div>
             <div class="item-row">
               <div class="item-main">
                 <strong style="font-size:13px;">This Device</strong>
@@ -93,115 +131,40 @@
         </div>
       </div>
 
-      <!-- Right: Stats, Edit Profile, Uploaded Notes -->
+      <!-- Right: Stats, Classes/Lectures (for Self or Friends), Uploaded Notes -->
       <div class="bento-col">
-        <div class="stat-grid" style="margin-bottom:0;">
-          <div class="bento-card card-yellow">
-            <div class="mono" style="font-size:11px;font-weight:800;">HELPER CREDITS</div>
-            <div id="pCredits" class="display" style="font-size:26px;margin-top:6px;">0</div>
+        <div class="stat-grid" style="margin-bottom:0;grid-template-columns:repeat(3, 1fr);">
+          <div class="bento-card card-cyan" style="padding:14px;">
+            <div class="mono" style="font-size:10px;font-weight:800;">FRIENDS</div>
+            <div id="pFriendsCount" class="display" style="font-size:24px;margin-top:4px;">0</div>
           </div>
-          <div class="bento-card card-mint">
-            <div class="mono" style="font-size:11px;font-weight:800;">NOTES SHARED</div>
-            <div id="pUploads" class="display" style="font-size:26px;margin-top:6px;">0</div>
+          <div class="bento-card card-yellow" style="padding:14px;">
+            <div class="mono" style="font-size:10px;font-weight:800;">CREDITS</div>
+            <div id="pCredits" class="display" style="font-size:24px;margin-top:4px;">0</div>
+          </div>
+          <div class="bento-card card-mint" style="padding:14px;">
+            <div class="mono" style="font-size:10px;font-weight:800;">NOTES</div>
+            <div id="pUploads" class="display" style="font-size:24px;margin-top:4px;">0</div>
           </div>
         </div>
 
-        <div id="editCard" class="bento-card" style="display:none;">
-          <h3 style="margin-bottom:10px;font-size:16px;">Profile Settings</h3>
-          <form onsubmit="saveProfile(event)" style="display:flex;flex-direction:column;gap:10px;">
-            <div>
-              <label class="mono" style="font-size:11px;font-weight:800;display:block;margin-bottom:4px;">BIO (MAX 180 CHARACTERS)</label>
-              <textarea id="bioInput" rows="3" maxlength="180" placeholder="Add a short bio"></textarea>
-            </div>
-            <div>
-              <label class="mono" style="font-size:11px;font-weight:800;display:block;margin-bottom:4px;">INSTAGRAM USERNAME OR LINK</label>
-              <input id="instaInput" type="text" placeholder="Username or profile URL">
-            </div>
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12px;font-weight:700;">
-              <input id="hideOtherSecInput" type="checkbox" style="width:16px;height:16px;accent-color:var(--yellow);">
-              <span>Hide my bio &amp; Instagram from students in other sections</span>
-            </label>
-            <button id="saveBtn" type="submit" class="btn btn-mint">Save Changes</button>
-          </form>
-          <div id="saveMsg" class="mono" style="display:none;margin-top:8px;font-size:12px;font-weight:800;"></div>
+        <!-- Classes & Today's Lecture Status (Visible to Self & Mutual Friends) -->
+        <div id="lecturesCard" class="bento-card" style="display:none;">
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">
+            <h3 id="lecturesHeading" style="font-size:15px;">TODAY'S LECTURES</h3>
+            <a href="/friends" class="mono" style="font-size:11px;color:var(--cyan);font-weight:800;">All Friends &rarr;</a>
+          </div>
+          <div id="pLecturesList" style="display:flex;flex-direction:column;gap:8px;"></div>
         </div>
 
         <div class="bento-card">
           <h3 style="margin-bottom:10px;font-size:15px;">UPLOADED NOTES</h3>
-          <div id="pNotesList" style="display:flex;flex-direction:column;gap:8px;max-height:260px;overflow-y:auto;"></div>
+          <div id="pNotesList" style="display:flex;flex-direction:column;gap:8px;max-height:300px;overflow-y:auto;"></div>
         </div>
       </div>
     </div>
 
-    <!-- Own Profile Only: Android 4x4 Home Screen Widget -->
-    <div id="widgetSection" class="bento-card" style="display:none;margin-top:18px;">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px;">
-        <div>
-          <h3 style="font-size:16px;">ANDROID 4x4 HOME SCREEN WIDGET</h3>
-          <div class="mono" style="font-size:11.5px;color:var(--muted);font-weight:700;">Next class, attendance, assignment, and section overview</div>
-        </div>
-        <a href="/widget" class="btn btn-ghost btn-sm">Full Setup Guide</a>
-      </div>
-
-      <div class="panel-grid" style="align-items:center;">
-        <div style="display:flex;justify-content:center;">
-          <div class="widget-frame-4x4">
-            <div style="display:flex;justify-content:space-between;align-items:center;">
-              <div style="display:flex;align-items:center;gap:8px;">
-                <img src="/logo.png" alt="AshFire" style="width:24px;height:24px;border-radius:6px;border:1.5px solid #f4efe6;">
-                <span class="display" style="font-size:13px;color:#f4efe6;">ASHFIRE</span>
-              </div>
-              <span id="wUpdated" class="mono" style="font-size:10px;color:#a6a095;">Synced</span>
-            </div>
-
-            <div class="widget-grid-2x2">
-              <div class="widget-cell" style="background:#60a5fa;color:#121216;">
-                <div class="mono" style="font-size:9.5px;font-weight:800;">NEXT CLASS</div>
-                <div id="wNextCode" class="display" style="font-size:16px;margin-top:4px;">-</div>
-                <div id="wNextName" style="font-size:11px;font-weight:700;line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">-</div>
-                <div id="wNextTime" class="mono" style="font-size:10px;font-weight:800;margin-top:4px;">-</div>
-              </div>
-
-              <div class="widget-cell" style="background:#3ddc97;color:#121216;">
-                <div class="mono" style="font-size:9.5px;font-weight:800;">ATTENDANCE</div>
-                <div id="wAttPct" class="display" style="font-size:26px;">0%</div>
-                <div id="wAttSub" class="mono" style="font-size:10.5px;font-weight:800;">0 / 0 sessions</div>
-              </div>
-
-              <div class="widget-cell" style="background:#ff6b9d;color:#121216;">
-                <div class="mono" style="font-size:9.5px;font-weight:800;">ASSIGNMENT</div>
-                <div id="wAsgnTitle" style="font-size:12.5px;font-weight:800;line-height:1.2;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">None</div>
-                <div id="wAsgnDue" class="mono" style="font-size:10px;font-weight:800;">0 pending</div>
-              </div>
-
-              <div class="widget-cell" style="background:#f5c242;color:#121216;">
-                <div class="mono" style="font-size:9.5px;font-weight:800;">CLASS</div>
-                <div id="wSection" class="display" style="font-size:17px;">-</div>
-                <div id="wStudent" class="mono" style="font-size:10px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">-</div>
-                <div id="wCoursesCount" class="mono" style="font-size:10px;font-weight:800;">0 courses</div>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <div class="bento-col">
-          <div>
-            <label class="mono" style="font-size:11px;font-weight:800;display:block;margin-bottom:6px;">PERSONAL WIDGET FEED URL</label>
-            <input id="widgetUrlBox" readonly class="mono" style="font-size:12px;" value="Loading...">
-          </div>
-          <div style="display:flex;gap:8px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-mint btn-sm" onclick="copyWidgetUrl()">Copy Widget URL</button>
-            <button type="button" class="btn btn-ghost btn-sm" onclick="loadWidgetPreview()">Refresh Widget</button>
-            <button type="button" class="btn btn-orange btn-sm" onclick="rotateWidgetUrl(this)">Rotate Link</button>
-          </div>
-          <div class="mono" style="font-size:11.5px;color:var(--muted);line-height:1.55;">
-            Paste this URL into <code>android_widget/AshFireWidgetProvider.kt</code> (or KWGT) to display this live 4x4 widget on your Android home screen.
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Contact Admin Card (visible to everyone) -->
+    <!-- Contact Admin Card -->
     <div id="contactAdminCard" class="bento-card" style="margin-top:18px;display:none;">
       <div class="item-row" style="padding:0;background:transparent;border:none;flex-wrap:wrap;">
         <div style="display:flex;align-items:center;gap:12px;min-width:0;flex:1;">
@@ -218,6 +181,8 @@
 
 <script>
   const state = Portal.requireAuth();
+  let currentProfile = null;
+
   if (state) {
     Portal.mountMobileDock("profile");
     loadProfile();
@@ -235,32 +200,131 @@
     }
   }
 
+  function updateBioCounter() {
+    const len = (document.getElementById("bioInput").value || "").length;
+    document.getElementById("bioCharCount").textContent = `${len}/180`;
+  }
+
+  function maybeStartInlineEdit() {
+    if (currentProfile && currentProfile.isSelf) {
+      openInlineEdit();
+    }
+  }
+
+  function openInlineEdit() {
+    if (!currentProfile || !currentProfile.isSelf) return;
+    document.getElementById("bioInput").value = currentProfile.bio || "";
+    document.getElementById("instaInput").value = currentProfile.instagram || "";
+    document.getElementById("hideOtherSecInput").checked = Boolean(currentProfile.hideFromOtherSections);
+    updateBioCounter();
+    document.getElementById("inlineDisplayWrap").style.display = "none";
+    document.getElementById("inlineEditForm").style.display = "flex";
+    document.getElementById("bioInput").focus();
+  }
+
+  function cancelInlineEdit() {
+    document.getElementById("inlineEditForm").style.display = "none";
+    document.getElementById("inlineDisplayWrap").style.display = "block";
+  }
+
   function renderProfile(p) {
+    currentProfile = p;
     document.getElementById("pageHeading").textContent = p.isSelf ? "My Profile" : p.name;
     document.getElementById("pageSub").textContent = `Section ${p.section}${p.rollNo ? ' · Roll #' + p.rollNo : ''} · PRN ${p.prn}`;
     document.getElementById("pAvatar").src = p.avatarUrl || "";
+    if (p.isSelf && p.avatarUrl) Portal.updateDockAvatar(p.avatarUrl);
     document.getElementById("pName").textContent = (p.name || p.prn).toUpperCase();
     document.getElementById("pMeta").textContent = `SEC ${p.section}${p.rollNo ? ' · ROLL #' + p.rollNo : ''} · PRN ${p.prn}`;
     document.getElementById("pBadges").innerHTML =
       Portal.bioBadgeHtml(p.bioTitle) +
       `<span class="tag cyan">SEC ${Portal.escapeHtml(p.section)}</span>`;
 
-    document.getElementById("pBioDisplay").textContent = p.bio || "No bio provided.";
+    document.getElementById("pBioDisplay").textContent = p.bio || (p.isSelf ? "Tap here to add a short bio..." : "No bio provided.");
+    document.getElementById("pBioBox").classList.toggle("editable", Boolean(p.isSelf));
+    document.getElementById("inlineEditBtn").style.display = p.isSelf ? "inline-flex" : "none";
+
     document.getElementById("pInstaWrap").innerHTML = p.instagram
       ? `<a href="https://instagram.com/${encodeURIComponent(p.instagram)}" target="_blank" rel="noopener" class="btn btn-yellow btn-sm" style="text-transform:none;">Instagram: @${Portal.escapeHtml(p.instagram)}</a>`
-      : `<span class="mono" style="font-size:11.5px;font-weight:700;">No Instagram linked.</span>`;
+      : (p.isSelf
+          ? `<button type="button" class="inline-edit-chip" onclick="openInlineEdit()">+ Link Instagram</button>`
+          : `<span class="mono" style="font-size:11.5px;color:var(--muted);font-weight:700;">No Instagram linked.</span>`);
 
+    document.getElementById("pFriendsCount").textContent = p.friendsCount || 0;
     document.getElementById("pCredits").textContent = p.helperCredits || 0;
     document.getElementById("pUploads").textContent = p.uploadsCount || 0;
 
+    // Friend button bar on other students' profiles
+    const fBar = document.getElementById("friendActionBar");
+    if (!p.isSelf) {
+      fBar.style.display = "flex";
+      const fs = p.friendStatus || "none";
+      if (fs === "friends") {
+        fBar.innerHTML = `
+          <span class="rsvp-pill-coming">✓ Friends</span>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="profileUnfriend()">Remove Friend</button>`;
+      } else if (fs === "outgoing") {
+        fBar.innerHTML = `<button type="button" class="btn btn-ghost btn-sm" onclick="profileCancelReq()">Requested · Cancel</button>`;
+      } else if (fs === "incoming") {
+        fBar.innerHTML = `
+          <button type="button" class="btn btn-mint btn-sm" onclick="profileRespond('accept')">Accept Request</button>
+          <button type="button" class="btn btn-ghost btn-sm" onclick="profileRespond('decline')">Decline</button>`;
+      } else {
+        fBar.innerHTML = `<button type="button" class="btn btn-mint btn-sm" onclick="profileAddFriend()">+ Add Friend</button>`;
+      }
+    } else {
+      fBar.style.display = "none";
+    }
+
+    // Classes & Today's Lectures card (for Self or Mutual Friends)
+    const lecCard = document.getElementById("lecturesCard");
+    if (p.isSelf || p.friendStatus === "friends") {
+      lecCard.style.display = "block";
+      document.getElementById("lecturesHeading").textContent = p.isSelf ? "MY LECTURES TODAY" : `${p.name.split(" ")[0].toUpperCase()}'S LECTURES`;
+      const today = p.todayLectures || [];
+      const upcoming = p.upcomingLectures || [];
+      if (today.length) {
+        document.getElementById("pLecturesList").innerHTML = today.map(lec => `
+          <div class="lecture-rsvp-card">
+            <div class="lecture-rsvp-top">
+              <div style="min-width:0;flex:1;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="tag tag-subject" style="font-size:9.5px;padding:2px 7px;">${Portal.escapeHtml(lec.subjectShort)}</span>
+                  <strong style="font-size:13px;">${Portal.escapeHtml(lec.subjectName)}</strong>
+                </div>
+                <div class="mono" style="font-size:10.5px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(lec.schedule)}</div>
+              </div>
+              ${p.isSelf
+                ? `<div class="rsvp-btn-group">
+                    <button type="button" class="rsvp-btn rsvp-tick ${lec.status === 'coming' ? 'active' : ''}" data-key="${Portal.escapeHtml(lec.lectureKey)}" data-next="${lec.status === 'coming' ? 'clear' : 'coming'}" onclick="profileMarkLecture(this)">✓</button>
+                    <button type="button" class="rsvp-btn rsvp-cross ${lec.status === 'skipping' ? 'active' : ''}" data-key="${Portal.escapeHtml(lec.lectureKey)}" data-next="${lec.status === 'skipping' ? 'clear' : 'skipping'}" onclick="profileMarkLecture(this)">✗</button>
+                  </div>`
+                : (lec.status === "coming"
+                    ? `<span class="rsvp-pill-coming">✓ COMING</span>`
+                    : (lec.status === "skipping"
+                        ? `<span class="rsvp-pill-skipping">✗ NOT COMING</span>`
+                        : `<span class="rsvp-pill-pending">UNDECIDED</span>`))}
+            </div>
+          </div>`).join("");
+      } else if (upcoming.length) {
+        document.getElementById("pLecturesList").innerHTML =
+          `<div class="mono" style="font-size:11px;color:var(--muted);margin-bottom:4px;">No lectures today. Next scheduled:</div>` +
+          upcoming.slice(0, 4).map(l => `
+            <div class="item-row" style="padding:8px 10px;">
+              <div class="item-main">
+                <span class="tag neutral" style="font-size:9.5px;padding:2px 6px;margin-right:6px;">${Portal.escapeHtml(l.subjectShort)}</span>
+                <strong style="font-size:12px;">${Portal.escapeHtml(l.subjectName)}</strong>
+              </div>
+              <span class="mono" style="font-size:10.5px;color:var(--muted);">${Portal.escapeHtml(l.schedule)}</span>
+            </div>`).join("");
+      } else {
+        document.getElementById("pLecturesList").innerHTML = `<div class="mono" style="font-size:11.5px;color:var(--muted);">No upcoming lectures synced yet.</div>`;
+      }
+    } else {
+      lecCard.style.display = "none";
+    }
+
     if (p.isSelf) {
-      document.getElementById("editCard").style.display = "block";
       document.getElementById("prefsCard").style.display = "block";
-      document.getElementById("widgetSection").style.display = "block";
-      document.getElementById("bioInput").value = p.bio || "";
-      document.getElementById("instaInput").value = p.instagram || "";
-      const hideCb = document.getElementById("hideOtherSecInput");
-      if (hideCb) hideCb.checked = Boolean(p.hideFromOtherSections);
       const sessLine = document.getElementById("activeSessLine");
       if (sessLine && p.activeSessionsCount > 0) {
         sessLine.textContent = `${p.activeSessionsCount} active device${p.activeSessionsCount === 1 ? "" : "s"} signed in`;
@@ -268,9 +332,11 @@
       if (Portal.getRole() === "cr" || Portal.getRole() === "admin") {
         document.getElementById("crPrefRow").style.display = "flex";
       }
+      if (Portal.getRole() === "admin") {
+        document.getElementById("adminPrefRow").style.display = "flex";
+      }
       Portal.setTheme(Portal.getTheme());
       Portal._updateNotifButtons();
-      loadWidgetPreview();
     }
 
     if (p.adminContact && p.adminContact.prn && p.prn !== p.adminContact.prn) {
@@ -319,47 +385,11 @@
       : `<div class="mono" style="font-size:12px;color:var(--muted);">No notes uploaded yet.</div>`;
   }
 
-  async function loadWidgetPreview() {
-    try {
-      const tokRes = await Portal.api("/api/widget/token");
-      document.getElementById("widgetUrlBox").value = window.location.origin + tokRes.endpointPath;
-      const data = await Portal.api(tokRes.endpointPath);
-      const nc = data.nextClass || {};
-      const asgn = data.assignment || {};
-
-      document.getElementById("wUpdated").textContent = data.updatedAt || "Synced";
-      document.getElementById("wNextCode").textContent = nc.subjectCode || "-";
-      document.getElementById("wNextName").textContent = nc.subjectName || "No upcoming class";
-      document.getElementById("wNextTime").textContent = nc.schedule || "-";
-
-      document.getElementById("wAttPct").textContent = Number(data.attendancePct || 0).toFixed(1) + "%";
-      document.getElementById("wAttSub").textContent = `${data.present || 0} / ${data.conducted || 0} sessions`;
-
-      document.getElementById("wAsgnTitle").textContent = asgn.title || "No pending tasks";
-      document.getElementById("wAsgnDue").textContent = asgn.pendingCount > 0
-        ? `${asgn.pendingCount} pending · ${asgn.dueDate || ""}`
-        : "All caught up";
-
-      document.getElementById("wSection").textContent = `SEC ${data.section || "-"}`;
-      document.getElementById("wStudent").textContent = `${data.rollNo ? "Roll " + data.rollNo + " · " : ""}${data.prn || ""}`;
-      document.getElementById("wCoursesCount").textContent = `${data.coursesCount || 0} courses`;
-    } catch {}
-  }
-
-  function copyWidgetUrl() {
-    const box = document.getElementById("widgetUrlBox");
-    box.select();
-    navigator.clipboard?.writeText(box.value);
-    Portal.toast("Widget feed URL copied.", "success");
-  }
-
   async function saveProfile(e) {
     e.preventDefault();
     const btn = document.getElementById("saveBtn");
-    const msg = document.getElementById("saveMsg");
     btn.disabled = true;
     btn.textContent = "Saving...";
-    msg.style.display = "none";
     try {
       const res = await Portal.api("/api/profile", {
         method: "POST",
@@ -369,14 +399,68 @@
           hideFromOtherSections: Boolean(document.getElementById("hideOtherSecInput")?.checked)
         }
       });
+      cancelInlineEdit();
       renderProfile(res.profile);
-      msg.textContent = "Profile updated.";
-      msg.style.display = "block";
+      Portal.toast("Profile updated.", "success");
     } catch (ex) {
       Portal.toast(ex.message || "Request failed.", "error");
     } finally {
       btn.disabled = false;
-      btn.textContent = "Save Changes";
+      btn.textContent = "Save";
+    }
+  }
+
+  async function profileAddFriend() {
+    if (!currentProfile) return;
+    try {
+      const res = await Portal.api("/api/friends/request", { method: "POST", body: { targetPrn: currentProfile.prn } });
+      Portal.toast(res.status === "friends" ? "You are now friends!" : "Friend request sent.", "success");
+      loadProfile();
+    } catch (ex) { Portal.toast(ex.message || "Could not send request.", "error"); }
+  }
+
+  async function profileCancelReq() {
+    if (!currentProfile) return;
+    try {
+      await Portal.api("/api/friends/cancel", { method: "POST", body: { targetPrn: currentProfile.prn } });
+      Portal.toast("Request cancelled.", "info");
+      loadProfile();
+    } catch (ex) { Portal.toast(ex.message || "Could not cancel request.", "error"); }
+  }
+
+  async function profileRespond(action) {
+    if (!currentProfile) return;
+    try {
+      await Portal.api("/api/friends/respond", { method: "POST", body: { fromPrn: currentProfile.prn, action } });
+      Portal.toast(action === "accept" ? "Friend added!" : "Request declined.", action === "accept" ? "success" : "info");
+      loadProfile();
+    } catch (ex) { Portal.toast(ex.message || "Action failed.", "error"); }
+  }
+
+  async function profileUnfriend() {
+    if (!currentProfile) return;
+    const ok = await Portal.confirm(`Remove ${currentProfile.name} from your friends?`, { title: "Remove Friend", confirmText: "Remove", danger: true });
+    if (!ok) return;
+    try {
+      await Portal.api(`/api/friends/${encodeURIComponent(currentProfile.prn)}`, { method: "DELETE" });
+      Portal.toast("Removed from friends.", "info");
+      loadProfile();
+    } catch (ex) { Portal.toast(ex.message || "Could not remove friend.", "error"); }
+  }
+
+  async function profileMarkLecture(btn) {
+    btn.disabled = true;
+    try {
+      await Portal.api("/api/lectures/rsvp", {
+        method: "POST",
+        body: { lectureKey: btn.dataset.key, status: btn.dataset.next }
+      });
+      Portal.toast(btn.dataset.next === "coming" ? "Marked ✓ Coming." : (btn.dataset.next === "skipping" ? "Marked ✗ Not Coming." : "Cleared."), "info", 2200);
+      loadProfile();
+    } catch (ex) {
+      Portal.toast(ex.message || "Could not update status.", "error");
+    } finally {
+      btn.disabled = false;
     }
   }
 
@@ -411,27 +495,6 @@
       }
     } catch (ex) {
       Portal.toast(ex.message || "Request failed.", "error");
-    } finally {
-      btn.disabled = false;
-      btn.textContent = prev;
-    }
-  }
-
-  async function rotateWidgetUrl(btn) {
-    const ok = await Portal.confirm("Generate a new widget URL? Any old widget link will stop working immediately.", { title: "Rotate Widget Link", confirmText: "Rotate", danger: true });
-    if (!ok) return;
-    const prev = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = "Rotating...";
-    try {
-      const res = await Portal.api("/api/widget/rotate", { method: "POST" });
-      if (res && res.endpointPath) {
-        document.getElementById("widgetUrlBox").value = window.location.origin + res.endpointPath;
-      }
-      Portal.toast("New widget link generated.", "success");
-      await loadWidgetPreview();
-    } catch (ex) {
-      Portal.toast(ex.message || "Could not rotate widget link.", "error");
     } finally {
       btn.disabled = false;
       btn.textContent = prev;

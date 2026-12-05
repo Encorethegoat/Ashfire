@@ -3,7 +3,7 @@
   const saved = localStorage.getItem("af_theme") || "dark";
   document.documentElement.setAttribute("data-theme", saved);
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute("content", saved === "dark" ? "#070709" : "#f6ebd8");
+  if (meta) meta.setAttribute("content", saved === "dark" ? "#0b1014" : "#f6ebd8");
 })();
 
 if ("serviceWorker" in navigator) {
@@ -42,7 +42,7 @@ const Portal = {
     localStorage.setItem("af_theme", m);
     document.documentElement.setAttribute("data-theme", m);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", m === "dark" ? "#070709" : "#f6ebd8");
+    if (meta) meta.setAttribute("content", m === "dark" ? "#0b1014" : "#f6ebd8");
     document.querySelectorAll("[data-theme-toggle]").forEach(btn => {
       btn.textContent = m === "dark" ? "Light Theme" : "Dark Theme";
     });
@@ -724,91 +724,79 @@ const Portal = {
     }
   },
 
+  setFriendBadge(count) {
+    const dot = document.getElementById("dockFriendDot");
+    if (dot) dot.classList.toggle("show", Number(count || 0) > 0);
+  },
+
+  updateDockAvatar(url) {
+    const img = document.getElementById("dockUserAvatar");
+    if (img && url) img.src = url;
+  },
+
   mountMobileDock(activeId) {
     document.body.classList.add("has-dock");
     this.setTheme(this.getTheme());
     this._updateNotifButtons();
 
-    const role = this.getRole();
-    const icons = {
-      dashboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>`,
-      attendance: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>`,
-      notes: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><line x1="9" y1="15" x2="15" y2="15"/></svg>`,
-      leaderboard: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V10"/><path d="M18 20V4"/><path d="M6 20v-4"/></svg>`,
-      people: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`,
-      profile: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a4 4 0 0 1 4-4h8a4 4 0 0 1 4 4v2"/></svg>`,
-      cr: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3 7h7l-5.5 4.5L18.5 21 12 16.5 5.5 21l2-7.5L2 9h7z"/></svg>`
-    };
+    // Normalize page -> one of the 4 clean taskbar slots
+    const slot =
+      (activeId === "notes" || activeId === "attendance") ? "attendance"
+      : (activeId === "friends" || activeId === "people") ? "friends"
+      : (activeId === "profile") ? "profile"
+      : (activeId === "dashboard") ? "dashboard"
+      : "";
 
-    const extraIcons = {
-      more: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg>`,
-      widget: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="8" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/><rect x="13" y="13" width="8" height="8" rx="2"/></svg>`,
-      admin: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l8 4v6c0 5-3.5 9.5-8 10-4.5-.5-8-5-8-10V6l8-4z"/></svg>`
-    };
+    const homeIcon = slot === "dashboard"
+      ? `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12.71 2.29a1 1 0 0 0-1.42 0l-9 9A1 1 0 0 0 3 13h1v7a2 2 0 0 0 2 2h4.5v-5.5a1.5 1.5 0 0 1 3 0V22H18a2 2 0 0 0 2-2v-7h1a1 1 0 0 0 .71-1.71z"/></svg>`
+      : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.8V20a1 1 0 0 0 1 1h4.5v-5.5a1.5 1.5 0 0 1 3 0V21H18a1 1 0 0 0 1-1V9.8"/></svg>`;
 
-    // Primary 5-item mobile dock (clean, never clustered)
-    const primaryItems = [
-      { id: "dashboard", href: "/dashboard", label: "Home", icon: icons.dashboard },
-      { id: "attendance", href: "/attendance", label: "Courses", icon: icons.attendance },
-      { id: "notes", href: "/notes", label: "Notes", icon: icons.notes },
-      { id: "profile", href: "/profile", label: "Profile", icon: icons.profile }
-    ];
+    const filesIcon = slot === "attendance"
+      ? `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 4H4a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-8l-2-2z"/></svg>`
+      : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/><path d="M9 14l2 2 4-4"/></svg>`;
 
-    // Secondary items live in an expandable subrow right above the dock
-    const subrowItems = [
-      { id: "leaderboard", href: "/leaderboard", label: "Ranks", icon: icons.leaderboard },
-      { id: "people", href: "/people", label: "Directory", icon: icons.people },
-      { id: "widget", href: "/widget", label: "Widget", icon: extraIcons.widget }
-    ];
-    if (role === "cr" || role === "admin") {
-      subrowItems.push({ id: "cr", href: "/cr", label: "CR Panel", icon: icons.cr });
-    }
-    if (role === "admin") {
-      subrowItems.push({ id: "admin", href: "/admin", label: "Admin", icon: extraIcons.admin });
-    }
+    const friendsIcon = slot === "friends"
+      ? `<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16 11a4 4 0 1 0-4-4 4 4 0 0 0 4 4zm-8 1a3.5 3.5 0 1 0-3.5-3.5A3.5 3.5 0 0 0 8 12zm8 2c-3.31 0-6 2.02-6 4.5V20h12v-1.5c0-2.48-2.69-4.5-6-4.5zm-8 0c-2.67 0-5 1.57-5 3.5V20h5v-1.5c0-1.56.67-2.97 1.78-4.02A6.6 6.6 0 0 0 8 14z"/></svg>`
+      : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>`;
 
-    const isSubActive = subrowItems.some(it => it.id === activeId);
+    const pfpUrl = this.getData()?.syncData?.profile?.avatarUrl || "/logo.png";
 
-    const subrow = document.createElement("div");
-    subrow.className = "dock-subrow";
-    subrow.id = "dockSubrow";
-    subrow.innerHTML = subrowItems.map(it => `
-      <a href="${it.href}" class="dock-sub-link ${activeId === it.id ? 'active' : ''}">
-        ${it.icon}
-        <span>${it.label}</span>
-      </a>
-    `).join("");
+    const existing = document.getElementById("afMobileDock");
+    if (existing) existing.remove();
 
     const nav = document.createElement("nav");
+    nav.id = "afMobileDock";
     nav.className = "mobile-dock";
-    nav.innerHTML = primaryItems.map(it => `
-      <a href="${it.href}" class="dock-item ${activeId === it.id ? 'active' : ''}">
-        ${it.icon}
-        <span>${it.label}</span>
+    nav.setAttribute("aria-label", "Primary navigation");
+    nav.innerHTML = `
+      <a href="/dashboard" class="dock-item ${slot === 'dashboard' ? 'active' : ''}" aria-label="Dashboard">
+        ${homeIcon}
+        <span class="dock-lbl">Home</span>
       </a>
-    `).join("") + `
-      <button type="button" class="dock-item ${isSubActive ? 'active' : ''}" id="dockMoreBtn" aria-expanded="false">
-        ${extraIcons.more}
-        <span>More</span>
-      </button>
+      <a href="/attendance" class="dock-item ${slot === 'attendance' ? 'active' : ''}" aria-label="Attendance and Files">
+        ${filesIcon}
+        <span class="dock-lbl">Files</span>
+      </a>
+      <a href="/friends" class="dock-item ${slot === 'friends' ? 'active' : ''}" aria-label="Friends">
+        ${friendsIcon}
+        <span id="dockFriendDot" class="dock-notif-dot"></span>
+        <span class="dock-lbl">Friends</span>
+      </a>
+      <a href="/profile" class="dock-item ${slot === 'profile' ? 'active' : ''}" aria-label="Profile">
+        <img id="dockUserAvatar" class="dock-avatar" src="${this.escapeHtml(pfpUrl)}" alt="Profile">
+        <span class="dock-lbl">Profile</span>
+      </a>
     `;
 
-    document.body.appendChild(subrow);
     document.body.appendChild(nav);
 
-    const moreBtn = document.getElementById("dockMoreBtn");
-    if (moreBtn) {
-      moreBtn.addEventListener("click", (ev) => {
-        ev.stopPropagation();
-        const open = subrow.classList.toggle("open");
-        moreBtn.setAttribute("aria-expanded", open ? "true" : "false");
-      });
-      document.addEventListener("click", (ev) => {
-        if (!subrow.contains(ev.target) && !moreBtn.contains(ev.target)) {
-          subrow.classList.remove("open");
-          moreBtn.setAttribute("aria-expanded", "false");
+    // Lightweight background check for incoming friend requests dot on non-friends pages
+    if (this.getToken() && slot !== "friends") {
+      this.api("/api/friends").then(res => {
+        if (res && typeof res.pendingCount === "number") {
+          this.setFriendBadge(res.pendingCount);
         }
-      });
+      }).catch(() => {});
     }
   }
 };

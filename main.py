@@ -103,8 +103,8 @@ UPLOADS_DIR = ROOT_DIR / "uploads"
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
 PUSH_SUBS_FILE = ROOT_DIR / "push_subscriptions.json"
 VAPID_FILE = ROOT_DIR / "vapid_keys.json"
-WIDGET_TOKENS_FILE = ROOT_DIR / "widget_tokens.json"
-SYNC_SNAPSHOTS_FILE = ROOT_DIR / "sync_snapshots.json"
+FRIENDS_FILE = ROOT_DIR / "friends.json"
+LECTURE_RSVP_FILE = ROOT_DIR / "lecture_rsvp.json"
 PORTAL_SESSIONS_FILE = ROOT_DIR / "portal_sessions.json"
 PORTAL_AUTH_FILE = ROOT_DIR / "portal_auth.json"
 SYNC_CACHE_FILE = ROOT_DIR / "sync_cache.json"
@@ -377,8 +377,8 @@ _SB_SYNC_FILES = {
     "leaderboard_cache.json",
     "push_subscriptions.json",
     "vapid_keys.json",
-    "widget_tokens.json",
-    "sync_snapshots.json",
+    "friends.json",
+    "lecture_rsvp.json",
     "portal_sessions.json",
     "portal_auth.json",
     "sync_cache.json",
@@ -729,7 +729,7 @@ def _write_json(path: Path, data: Any):
             pass
     if _sb_enabled() and key in _SB_SYNC_FILES:
         # Write synchronously for critical small files so data is guaranteed persisted before response returns
-        if key in ("cr_announcements.json", "cr_assignments.json", "section_crs.json", "user_profiles.json", "helper_credits.json", "shared_notes.json", "portal_sessions.json", "portal_sessions_index.json", "portal_auth.json", "whitelist_overrides.json"):
+        if key in ("cr_announcements.json", "cr_assignments.json", "section_crs.json", "user_profiles.json", "helper_credits.json", "shared_notes.json", "portal_sessions.json", "portal_sessions_index.json", "portal_auth.json", "whitelist_overrides.json", "friends.json", "lecture_rsvp.json"):
             _sb_kv_set(key, data)
         else:
             threading.Thread(target=_sb_kv_set, args=(key, data), daemon=True).start()
@@ -992,17 +992,20 @@ def _validate_note_upload(file_name: str, file_bytes: bytes) -> str:
     return safe_name
 
 
-def _hash_password(password: str, salt_hex: Optional[str] = None) -> Tuple[str, str]:
+PBKDF2_ITERS = 600000
+
+
+def _hash_password(password: str, salt_hex: Optional[str] = None, iters: int = PBKDF2_ITERS) -> Tuple[str, str]:
     salt = bytes.fromhex(salt_hex) if salt_hex else secrets.token_bytes(16)
-    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100000)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, int(iters or PBKDF2_ITERS))
     return salt.hex(), dk.hex()
 
 
-def _verify_password(password: str, salt_hex: str, hash_hex: str) -> bool:
+def _verify_password(password: str, salt_hex: str, hash_hex: str, iters: int = 100000) -> bool:
     if not salt_hex or not hash_hex:
         return False
     try:
-        _, calc = _hash_password(password, salt_hex)
+        _, calc = _hash_password(password, salt_hex, iters=int(iters or 100000))
         return hmac.compare_digest(calc, hash_hex)
     except Exception:
         return False
@@ -1218,7 +1221,7 @@ def _update_password_across_sessions(prn: str, pwd: str):
     with _DATA_LOCK:
         for tok, existing_s in list(_PORTAL_SESSIONS.items()):
             if str(existing_s.get("prn") or "").strip() == target_prn:
-                existing_s["password"] = pwd
+                existing_s.pop("password", None)
                 existing_s["credEnc"] = fresh_sealed
                 to_resave.append((tok, existing_s))
     for tok, s in to_resave:
@@ -1280,13 +1283,12 @@ def _clear_session_cookie(resp: Response):
 
 
 def _get_session_password(sess: Dict[str, Any]) -> str:
-    if sess.get("password"):
-        return str(sess["password"])
     if sess.get("credEnc"):
         pwd = _unseal_secret(str(sess["credEnc"]))
         if pwd:
-            sess["password"] = pwd
             return pwd
+    if sess.get("password"):
+        return str(sess["password"])
     return ""
 
 
@@ -1423,7 +1425,7 @@ def _save_cached_auth(prn: str, login_id: str, password: str, name: str, avatar_
         auth_db = _read_json(PORTAL_AUTH_FILE, {})
         if not isinstance(auth_db, dict):
             auth_db = {}
-        salt_hex, hash_hex = _hash_password(password)
+        salt_hex, hash_hex = _hash_password(password, iters=PBKDF2_ITERS)
         rec = find_student_record(login_id, prn) or {}
         av_ref = _avatar_ref(prn, avatar_url, signed=False)
         auth_db[prn] = {
@@ -1432,6 +1434,7 @@ def _save_cached_auth(prn: str, login_id: str, password: str, name: str, avatar_
             "email": str(rec.get("email") or "").strip().lower(),
             "salt": salt_hex,
             "hash": hash_hex,
+            "iters": PBKDF2_ITERS,
             "name": name,
             "avatarUrl": av_ref,
             "section": section,
@@ -2679,7 +2682,7 @@ def _update_leaderboard_cache(sync_data: Dict[str, Any]):
             "updatedLabel": datetime.now(IST).strftime("%d %b, %I:%M %p"),
         }
         _write_json(LEADERBOARD_FILE, cache)
-    _save_widget_snapshot(prn, sec, sync_data)
+    # Widgets removed in v32
 
 
 
@@ -2786,101 +2789,241 @@ def get_user_bio_title(prn: str, role: str = "student", section: Optional[str] =
 
 
 # =====================================================================
-# 4C. REAL-TIME NOTIFICATIONS (SSE + WEB PUSH) & ANDROID WIDGET ENGINE
+# 4C. FRIENDS, LECTURE SCHEDULE & COMING/SKIPPING RSVP ENGINE
 # =====================================================================
-def _pick_next_class(courses: List[Dict[str, Any]]) -> Dict[str, str]:
-    for c in courses:
-        nl = str(c.get("nextLecture") or "").strip()
-        if nl and nl.lower() not in ("not scheduled", "none", "-", "n/a"):
-            return {
-                "subjectCode": str(c.get("subjectCode") or "CLASS"),
-                "subjectName": str(c.get("subjectName") or "Next Class"),
-                "schedule": nl,
-            }
-    if courses:
-        c0 = courses[0]
+_WEEKDAY_MAP = {
+    "mon": 0, "monday": 0,
+    "tue": 1, "tues": 1, "tuesday": 1,
+    "wed": 2, "wednesday": 2,
+    "thu": 3, "thur": 3, "thurs": 3, "thursday": 3,
+    "fri": 4, "friday": 4,
+    "sat": 5, "saturday": 5,
+    "sun": 6, "sunday": 6,
+}
+
+
+def _load_friends_db() -> Dict[str, Any]:
+    raw = _read_json(FRIENDS_FILE, {})
+    if not isinstance(raw, dict):
+        raw = {}
+    fships = raw.get("friendships") if isinstance(raw.get("friendships"), dict) else {}
+    reqs = raw.get("requests") if isinstance(raw.get("requests"), list) else []
+    return {"friendships": fships, "requests": reqs}
+
+
+def _save_friends_db(db: Dict[str, Any]):
+    _write_json(FRIENDS_FILE, db)
+
+
+def _are_friends(db: Dict[str, Any], prn_a: str, prn_b: str) -> bool:
+    a = str(prn_a or "").strip()
+    b = str(prn_b or "").strip()
+    if not a or not b or a == b:
+        return False
+    return b in (db.get("friendships", {}).get(a) or [])
+
+
+def _friend_relation(db: Dict[str, Any], my_prn: str, other_prn: str) -> str:
+    a = str(my_prn or "").strip()
+    b = str(other_prn or "").strip()
+    if not a or not b:
+        return "none"
+    if a == b:
+        return "self"
+    if _are_friends(db, a, b):
+        return "friends"
+    for r in db.get("requests", []):
+        if str(r.get("fromPrn") or "").strip() == a and str(r.get("toPrn") or "").strip() == b:
+            return "outgoing"
+        if str(r.get("fromPrn") or "").strip() == b and str(r.get("toPrn") or "").strip() == a:
+            return "incoming"
+    return "none"
+
+
+def _count_incoming_friend_requests(my_prn: str) -> int:
+    me = str(my_prn or "").strip()
+    if not me:
+        return 0
+    db = _load_friends_db()
+    return sum(1 for r in db.get("requests", []) if str(r.get("toPrn") or "").strip() == me)
+
+
+def _load_rsvp_db() -> Dict[str, Any]:
+    raw = _read_json(LECTURE_RSVP_FILE, {})
+    return raw if isinstance(raw, dict) else {}
+
+
+def _prune_old_rsvps(db: Dict[str, Any], now_ist: datetime) -> Dict[str, Any]:
+    keep = {(now_ist - timedelta(days=d)).strftime("%Y-%m-%d") for d in range(3)}
+    keep.add((now_ist + timedelta(days=1)).strftime("%Y-%m-%d"))
+    return {k: v for k, v in db.items() if k in keep and isinstance(v, dict)}
+
+
+def _parse_lecture_schedule(raw_sched: str, now_ist: datetime) -> Dict[str, Any]:
+    """Parse ERP nextLecture text and determine whether this lecture is scheduled TODAY."""
+    nl = " ".join(str(raw_sched or "").split()).strip()
+    low = nl.lower()
+    if not nl or low in ("not scheduled", "none", "-", "n/a", "no upcoming class", "no lecture", "not available"):
+        return {"valid": False, "isToday": False, "isUpcoming": False, "dateIso": "", "timeLabel": ""}
+
+    today_iso = now_ist.strftime("%Y-%m-%d")
+    time_m = re.search(r"(\d{1,2}:\d{2}(?:\s*(?:AM|PM|am|pm))?(?:\s*[-to]+\s*\d{1,2}:\d{2}(?:\s*(?:AM|PM|am|pm))?)?)", nl)
+    time_label = time_m.group(1).strip() if time_m else ""
+
+    parsed_date = None
+    for pat, fmts in (
+        (r"\b(\d{4}-\d{2}-\d{2})\b", ("%Y-%m-%d",)),
+        (r"\b(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})\b", ("%d-%m-%Y", "%d/%m/%Y", "%d-%m-%y", "%d/%m/%y")),
+        (r"\b(\d{1,2}\s+[A-Za-z]{3,9}\s+\d{2,4})\b", ("%d %b %Y", "%d %B %Y", "%d %b %y", "%d %B %y")),
+        (r"\b(\d{1,2}-[A-Za-z]{3,9}-\d{2,4})\b", ("%d-%b-%Y", "%d-%B-%Y", "%d-%b-%y")),
+        (r"\b([A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4})\b", ("%b %d, %Y", "%B %d, %Y", "%b %d %Y", "%B %d %Y")),
+    ):
+        m = re.search(pat, nl)
+        if m:
+            raw_d = m.group(1).strip()
+            for fmt in fmts:
+                try:
+                    parsed_date = datetime.strptime(raw_d, fmt).date()
+                    break
+                except ValueError:
+                    continue
+        if parsed_date:
+            break
+
+    if parsed_date:
+        d_iso = parsed_date.strftime("%Y-%m-%d")
         return {
-            "subjectCode": str(c0.get("subjectCode") or "CLASS"),
-            "subjectName": str(c0.get("subjectName") or "No upcoming lecture"),
-            "schedule": "No upcoming class",
+            "valid": True,
+            "isToday": d_iso == today_iso,
+            "isUpcoming": d_iso >= today_iso,
+            "dateIso": d_iso,
+            "timeLabel": time_label or nl,
         }
+
+    if "today" in low:
+        return {"valid": True, "isToday": True, "isUpcoming": True, "dateIso": today_iso, "timeLabel": time_label or nl}
+    if "tomorrow" in low:
+        tmr_iso = (now_ist + timedelta(days=1)).strftime("%Y-%m-%d")
+        return {"valid": True, "isToday": False, "isUpcoming": True, "dateIso": tmr_iso, "timeLabel": time_label or nl}
+
+    for word in re.findall(r"[a-z]+", low):
+        if word in _WEEKDAY_MAP:
+            is_td = (_WEEKDAY_MAP[word] == now_ist.weekday())
+            return {
+                "valid": True,
+                "isToday": is_td,
+                "isUpcoming": True,
+                "dateIso": today_iso if is_td else "",
+                "timeLabel": time_label or nl,
+            }
+
+    if time_m:
+        return {"valid": True, "isToday": True, "isUpcoming": True, "dateIso": today_iso, "timeLabel": time_label}
+
+    return {"valid": True, "isToday": False, "isUpcoming": True, "dateIso": "", "timeLabel": nl}
+
+
+def _make_lecture_key(canon_code: str, schedule_text: str) -> str:
+    clean_s = re.sub(r"[^a-zA-Z0-9]+", "_", f"{canon_code}_{schedule_text}").strip("_")
+    return clean_s[:80] or canon_code
+
+
+def _extract_student_lectures(prn: str, rsvp_today: Optional[Dict[str, Any]] = None) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Return (today_lectures, upcoming_lectures) for a student from their synced ERP courses."""
+    now_ist = datetime.now(IST)
+    today_iso = now_ist.strftime("%Y-%m-%d")
+    cached = _get_sync_cache(prn)
+    courses = (cached.get("courses") if isinstance(cached, dict) else None) or []
+    user_rsvps = (rsvp_today or {}).get(prn, {}) if isinstance(rsvp_today, dict) else {}
+
+    today_list: List[Dict[str, Any]] = []
+    upcoming_list: List[Dict[str, Any]] = []
+    seen_keys = set()
+
+    for c in courses:
+        raw_code = str(c.get("subjectCode") or "SUBJ").strip()
+        canon_code = _canonical_subject_code(raw_code) or raw_code
+        subj_name = (_SUBJECT_BY_CODE.get(canon_code) or {}).get("name") or str(c.get("subjectName") or "Course").strip()
+        subj_short = _subject_short_name(canon_code, subj_name)
+        faculty = str(c.get("facultyName") or "").strip()
+        nl = str(c.get("nextLecture") or "").strip()
+        parsed = _parse_lecture_schedule(nl, now_ist)
+        if not parsed["valid"] or not parsed["isUpcoming"]:
+            continue
+
+        lkey = _make_lecture_key(canon_code, nl)
+        if lkey in seen_keys:
+            continue
+        seen_keys.add(lkey)
+
+        r_entry = user_rsvps.get(lkey) if isinstance(user_rsvps, dict) else None
+        status = str((r_entry or {}).get("status") or "")
+        updated_at = str((r_entry or {}).get("updatedAt") or "")
+
+        lec_obj = {
+            "lectureKey": lkey,
+            "subjectCode": canon_code,
+            "subjectShort": subj_short,
+            "subjectName": subj_name,
+            "facultyName": faculty,
+            "schedule": nl,
+            "timeLabel": parsed["timeLabel"],
+            "dateIso": parsed["dateIso"] or today_iso,
+            "isToday": parsed["isToday"],
+            "status": status if status in ("coming", "skipping") else "",
+            "statusUpdatedAt": updated_at,
+        }
+        if parsed["isToday"]:
+            today_list.append(lec_obj)
+        else:
+            upcoming_list.append(lec_obj)
+
+    return today_list, upcoming_list
+
+
+def _student_brief(prn: str, lb_all: Dict[str, Any], profiles: Dict[str, Any], helper_by_prn: Dict[str, Any]) -> Dict[str, Any]:
+    clean_prn = str(prn or "").strip()
+    rec = find_student_record("", clean_prn) or {}
+    lb_e = lb_all.get(clean_prn, {}) if isinstance(lb_all, dict) else {}
+    sec = normalize_section(rec.get("section") or lb_e.get("section") or "I")
+    role = resolve_role(rec.get("email", ""), clean_prn)
+    cand_name = lb_e.get("name") if not _is_prn_like_name(lb_e.get("name")) else rec.get("name")
+    name = _resolve_display_name(cand_name, clean_prn, rec.get("email", ""))
+    h = helper_by_prn.get(clean_prn, {})
+    prof = profiles.get(clean_prn, {}) if isinstance(profiles, dict) else {}
     return {
-        "subjectCode": "-",
-        "subjectName": "No classes synced",
-        "schedule": "Sync in app",
+        "prn": clean_prn,
+        "name": name,
+        "rollNo": str(rec.get("rollNo") or lb_e.get("rollNo") or ""),
+        "section": sec,
+        "role": role,
+        "avatarUrl": _avatar_ref(clean_prn, lb_e.get("avatarUrl") or ""),
+        "bioTitle": h.get("bioTitle") or ("Admin" if role == "admin" else ("CR" if role == "cr" else f"Sec {sec}")),
+        "bio": str(prof.get("bio") or "").strip(),
     }
 
 
-def _save_widget_snapshot(prn: str, section: str, sync_data: Dict[str, Any]):
-    prn = str(prn or "").strip()
-    if not prn or prn == "-":
-        return
-    prof = sync_data.get("profile", {})
-    ov = sync_data.get("overall", {})
-    courses = sync_data.get("courses", [])
-    asgns = sync_data.get("assignments", [])
-    pending_list = [a for a in asgns if a.get("isPending")]
-    next_asgn = pending_list[0] if pending_list else (asgns[0] if asgns else None)
-
-    snap = {
-        "prn": prn,
-        "studentName": _resolve_display_name(prof.get("name"), prn),
-        "section": normalize_section(section or prof.get("section") or "I"),
-        "rollNo": str(prof.get("rollNo") or ""),
-        "attendancePct": float(ov.get("current_pct", 0) or 0),
-        "present": int(ov.get("present", 0) or 0),
-        "conducted": int(ov.get("conducted", 0) or 0),
-        "attendanceStatus": str(ov.get("status") or "safe"),
-        "safeSkips": int(ov.get("safe_skips", 0) or 0),
-        "needToAttend": int(ov.get("need_to_attend", 0) or 0),
-        "nextClass": _pick_next_class(courses),
-        "coursesCount": len(courses),
-        "assignment": {
-            "pendingCount": len(pending_list),
-            "totalCount": len(asgns),
-            "title": (next_asgn.get("title") if next_asgn else "No pending tasks"),
-            "subjectCode": (next_asgn.get("subjectCode") if next_asgn else "-"),
-            "dueDate": (next_asgn.get("dueDate") if next_asgn else "All caught up"),
-            "isPending": bool(next_asgn.get("isPending")) if next_asgn else False,
-        },
-        "updatedAt": sync_data.get("syncedAt") or datetime.now(IST).strftime("%d %b, %I:%M %p"),
-    }
-    snaps = _read_json(SYNC_SNAPSHOTS_FILE, {})
-    snaps[prn] = snap
-    _write_json(SYNC_SNAPSHOTS_FILE, snaps)
-
-
-def get_or_create_widget_token(prn: str) -> str:
-    prn = str(prn or "").strip()
-    with _DATA_LOCK:
-        tokens = _read_json(WIDGET_TOKENS_FILE, {})
-        for tok, p in tokens.items():
-            if str(p) == prn:
-                return tok
-        new_tok = "afw_" + secrets.token_urlsafe(24)
-        tokens[new_tok] = prn
-        _write_json(WIDGET_TOKENS_FILE, tokens)
-        return new_tok
-
-
-def rotate_widget_token(prn: str) -> str:
-    prn = str(prn or "").strip()
-    with _DATA_LOCK:
-        tokens = _read_json(WIDGET_TOKENS_FILE, {})
-        tokens = {t: p for t, p in tokens.items() if str(p) != prn}
-        new_tok = "afw_" + secrets.token_urlsafe(24)
-        tokens[new_tok] = prn
-        _write_json(WIDGET_TOKENS_FILE, tokens)
-        return new_tok
-
-
-def revoke_widget_tokens_for_prn(prn: str):
-    prn = str(prn or "").strip()
-    with _DATA_LOCK:
-        tokens = _read_json(WIDGET_TOKENS_FILE, {})
-        filtered = {t: p for t, p in tokens.items() if str(p) != prn}
-        if len(filtered) != len(tokens):
-            _write_json(WIDGET_TOKENS_FILE, filtered)
+def _attach_friend_rsvps_to_my_lectures(my_prn: str, my_today: List[Dict[str, Any]], fdb: Dict[str, Any], rsvp_today: Dict[str, Any], lb_all: Dict[str, Any], profiles: Dict[str, Any], helper_by_prn: Dict[str, Any]) -> List[Dict[str, Any]]:
+    friend_prns = [str(p).strip() for p in (fdb.get("friendships", {}).get(my_prn) or []) if str(p).strip() and str(p).strip() != my_prn]
+    friends_by_subj: Dict[str, List[Dict[str, Any]]] = {}
+    for fprn in friend_prns:
+        brief = _student_brief(fprn, lb_all, profiles, helper_by_prn)
+        f_today, _ = _extract_student_lectures(fprn, rsvp_today)
+        for lec in f_today:
+            friends_by_subj.setdefault(lec["subjectCode"], []).append({
+                "prn": fprn,
+                "name": brief["name"],
+                "avatarUrl": brief["avatarUrl"],
+                "section": brief["section"],
+                "status": lec["status"],
+                "schedule": lec["schedule"],
+            })
+    for lec in my_today:
+        peers = friends_by_subj.get(lec["subjectCode"], [])
+        lec["friendsComing"] = [p for p in peers if p["status"] == "coming"]
+        lec["friendsSkipping"] = [p for p in peers if p["status"] == "skipping"]
+        lec["friendsUndecided"] = [p for p in peers if not p["status"]]
+    return my_today
 
 
 def _get_vapid_keys() -> Optional[Dict[str, str]]:
@@ -3089,6 +3232,20 @@ class PushSubReq(BaseModel):
     subscription: Dict[str, Any]
 
 
+class FriendTargetReq(BaseModel):
+    targetPrn: str
+
+
+class FriendRespondReq(BaseModel):
+    fromPrn: str
+    action: str
+
+
+class LectureRsvpReq(BaseModel):
+    lectureKey: str
+    status: str
+
+
 class FilesReq(BaseModel):
     schemaId: str
     studentCoursedataId: Optional[str] = None
@@ -3234,7 +3391,7 @@ def portal_login(req: LoginReq, request: Request):
     # That way logging in on multiple devices never kicks out any existing device or ERP session.
     cached_auth = _find_cached_auth(u_in)
     needs_sync = False
-    if cached_auth and _verify_password(pwd, cached_auth.get("salt", ""), cached_auth.get("hash", "")):
+    if cached_auth and _verify_password(pwd, cached_auth.get("salt", ""), cached_auth.get("hash", ""), int(cached_auth.get("iters") or 100000)):
         prn = str(cached_auth.get("prn") or "").strip()
         if not is_whitelisted(u_in, prn):
             raise HTTPException(
@@ -3342,7 +3499,6 @@ def portal_login(req: LoginReq, request: Request):
         "rollNo": roll_no,
         "section": user_sec,
         "loginId": u_in,
-        "password": pwd,
         "credEnc": _seal_secret(pwd),
         "name": name,
         "role": role,
@@ -3383,8 +3539,7 @@ def portal_logout(request: Request, authorization: Optional[str] = Header(defaul
 def portal_logout_all(user: Dict[str, Any] = Depends(require_user)):
     my_prn = str(user.get("prn") or "").strip()
     removed = _revoke_all_sessions_for_prn(my_prn)
-    # Also revoke widget links and Web Push subscriptions for this student
-    revoke_widget_tokens_for_prn(my_prn)
+    # Also revoke Web Push subscriptions for this student
     with _DATA_LOCK:
         subs = _read_json(PUSH_SUBS_FILE, [])
         filtered_subs = [s for s in subs if str(s.get("prn") or "").strip() != my_prn]
@@ -3494,6 +3649,19 @@ def portal_feed(
         "subjects": DEFAULT_SUBJECTS,
         "announcements": anns,
         "crAssignments": cr_asgns,
+        "pendingFriendRequests": _count_incoming_friend_requests(user["prn"]),
+        "todayLectures": _attach_friend_rsvps_to_my_lectures(
+            str(user["prn"]).strip(),
+            _extract_student_lectures(
+                str(user["prn"]).strip(),
+                _load_rsvp_db().get(datetime.now(IST).strftime("%Y-%m-%d"), {}),
+            )[0],
+            _load_friends_db(),
+            _load_rsvp_db().get(datetime.now(IST).strftime("%Y-%m-%d"), {}),
+            _read_json(LEADERBOARD_FILE, {}),
+            load_user_profiles(),
+            compute_helper_rankings(None)[1],
+        ),
     }
 
 
@@ -3583,6 +3751,7 @@ def portal_people(
         sn = normalize_section(s_all.get("section") or "I")
         section_counts[sn] = section_counts.get(sn, 0) + 1
 
+    fdb_ppl = _load_friends_db()
     people_map: Dict[str, Dict[str, Any]] = {}
     for s in wl:
         s_sec = normalize_section(s.get("section") or "I")
@@ -3605,6 +3774,7 @@ def portal_people(
         people_map[key] = {
             "rollNo": str(s.get("rollNo") or ""),
             "prn": prn or "-",
+            "friendStatus": _friend_relation(fdb_ppl, user["prn"], prn) if prn else "none",
             "section": s_sec,
             "name": name,
             "role": role,
@@ -3684,6 +3854,17 @@ def _build_profile_payload(target_prn: str, viewer: Dict[str, Any]) -> Dict[str,
     active_sessions_count = 0
     if is_self:
         active_sessions_count = _count_active_sessions_by_prn().get(prn, 1)
+    fdb = _load_friends_db()
+    f_status = _friend_relation(fdb, viewer["prn"], prn)
+    f_count = len(fdb.get("friendships", {}).get(prn) or [])
+    can_see_lectures = is_self or f_status == "friends"
+    today_lecs: List[Dict[str, Any]] = []
+    upcoming_lecs: List[Dict[str, Any]] = []
+    if can_see_lectures:
+        today_iso = datetime.now(IST).strftime("%Y-%m-%d")
+        rsvp_today = _load_rsvp_db().get(today_iso, {})
+        today_lecs, upcoming_lecs = _extract_student_lectures(prn, rsvp_today)
+
     return {
         "prn": prn,
         "rollNo": str(rec.get("rollNo") or ""),
@@ -3699,6 +3880,10 @@ def _build_profile_payload(target_prn: str, viewer: Dict[str, Any]) -> Dict[str,
         "hideFromOtherSections": hide_other if is_self else False,
         "activeSessionsCount": active_sessions_count,
         "isSelf": is_self,
+        "friendStatus": f_status,
+        "friendsCount": f_count,
+        "todayLectures": today_lecs,
+        "upcomingLectures": upcoming_lecs,
         "uploads": user_notes,
         "uploadsCount": len(user_notes),
         "adminContact": _get_primary_admin_contact(),
@@ -4855,7 +5040,7 @@ def admin_reset_all_credits(user: Dict[str, Any] = Depends(require_admin)):
 
 
 
-# --- REAL-TIME NOTIFICATIONS (SSE + WEB PUSH) & ANDROID WIDGET ROUTES ---
+# --- REAL-TIME NOTIFICATIONS (SSE + WEB PUSH) ROUTES ---
 @app.post("/api/portal/sse-ticket")
 def issue_sse_ticket(user: Dict[str, Any] = Depends(require_user)):
     now = time.time()
@@ -4971,82 +5156,270 @@ def push_unsubscribe(req: PushSubReq, user: Dict[str, Any] = Depends(require_use
     return {"ok": True}
 
 
-@app.get("/api/widget/token")
-def get_widget_token(user: Dict[str, Any] = Depends(require_user)):
-    tok = get_or_create_widget_token(user["prn"])
+# --- FRIENDS & LIVE LECTURE ATTENDANCE (TICK / CROSS) ROUTES ---
+@app.get("/api/friends")
+def get_friends_hub(user: Dict[str, Any] = Depends(require_user)):
+    my_prn = str(user["prn"]).strip()
+    now_ist = datetime.now(IST)
+    today_iso = now_ist.strftime("%Y-%m-%d")
+
+    fdb = _load_friends_db()
+    rsvp_all = _load_rsvp_db()
+    rsvp_today = rsvp_all.get(today_iso, {}) if isinstance(rsvp_all, dict) else {}
+    lb_all = _read_json(LEADERBOARD_FILE, {})
+    profiles = load_user_profiles()
+    _, helper_by_prn = compute_helper_rankings(None)
+
+    friend_prns = [str(p).strip() for p in (fdb.get("friendships", {}).get(my_prn) or []) if str(p).strip() and str(p).strip() != my_prn]
+    my_today, my_upcoming = _extract_student_lectures(my_prn, rsvp_today)
+
+    friends_out = []
+    friends_by_subj: Dict[str, List[Dict[str, Any]]] = {}
+
+    for fprn in friend_prns:
+        brief = _student_brief(fprn, lb_all, profiles, helper_by_prn)
+        f_today, f_upcoming = _extract_student_lectures(fprn, rsvp_today)
+        for lec in f_today:
+            friends_by_subj.setdefault(lec["subjectCode"], []).append({
+                "prn": fprn,
+                "name": brief["name"],
+                "avatarUrl": brief["avatarUrl"],
+                "section": brief["section"],
+                "status": lec["status"],
+                "schedule": lec["schedule"],
+            })
+        friends_out.append({
+            **brief,
+            "hasLectureToday": len(f_today) > 0,
+            "todayLectures": f_today,
+            "upcomingLectures": f_upcoming[:6],
+        })
+
+    for lec in my_today:
+        peers = friends_by_subj.get(lec["subjectCode"], [])
+        lec["friendsComing"] = [p for p in peers if p["status"] == "coming"]
+        lec["friendsSkipping"] = [p for p in peers if p["status"] == "skipping"]
+        lec["friendsUndecided"] = [p for p in peers if not p["status"]]
+
+    incoming = []
+    outgoing = []
+    for r in fdb.get("requests", []):
+        f_prn = str(r.get("fromPrn") or "").strip()
+        t_prn = str(r.get("toPrn") or "").strip()
+        if t_prn == my_prn and f_prn:
+            incoming.append({
+                **_student_brief(f_prn, lb_all, profiles, helper_by_prn),
+                "createdAt": r.get("createdAt") or "",
+            })
+        elif f_prn == my_prn and t_prn:
+            outgoing.append({
+                **_student_brief(t_prn, lb_all, profiles, helper_by_prn),
+                "createdAt": r.get("createdAt") or "",
+            })
+
+    friends_out.sort(key=lambda x: (
+        1 if any(l.get("status") for l in x["todayLectures"]) else 0,
+        1 if x["hasLectureToday"] else 0,
+        x["name"].lower(),
+    ), reverse=True)
+
     return {
-        "widgetToken": tok,
-        "endpointPath": f"/api/widget/summary?token={tok}",
+        "todayLabel": now_ist.strftime("%A, %d %b %Y"),
+        "todayIso": today_iso,
+        "myLecturesToday": my_today,
+        "myUpcomingLectures": my_upcoming[:6],
+        "friends": friends_out,
+        "incomingRequests": incoming,
+        "outgoingRequests": outgoing,
+        "pendingCount": len(incoming),
     }
 
 
-@app.post("/api/widget/rotate")
-def rotate_my_widget_token(user: Dict[str, Any] = Depends(require_user)):
-    tok = rotate_widget_token(user["prn"])
-    return {
-        "ok": True,
-        "widgetToken": tok,
-        "endpointPath": f"/api/widget/summary?token={tok}",
-    }
-
-
-@app.get("/api/widget/summary")
-def get_widget_summary(
-    request: Request,
-    token: Optional[str] = Query(default=None),
-    authorization: Optional[str] = Header(default=None),
+@app.get("/api/friends/discover")
+def discover_students_for_friends(
+    section: Optional[str] = Query(default="ALL"),
+    q: Optional[str] = Query(default=""),
+    user: Dict[str, Any] = Depends(require_user),
 ):
-    prn = ""
-    if token:
-        wtoks = _read_json(WIDGET_TOKENS_FILE, {})
-        prn = str(wtoks.get(token.strip()) or "").strip()
-        if not prn:
-            sess = _lookup_session(token.strip())
-            if sess:
-                prn = str(sess.get("prn") or "").strip()
-    if not prn:
-        tok = _extract_bearer_or_cookie(request, authorization)
-        sess = _lookup_session(tok) if tok else None
-        if sess:
-            prn = str(sess.get("prn") or "").strip()
+    my_prn = str(user["prn"]).strip()
+    wl_data = load_whitelist()
+    students = wl_data.get("students", [])
+    sections = wl_data.get("sections", [])
+    fdb = _load_friends_db()
+    lb_all = _read_json(LEADERBOARD_FILE, {})
+    profiles = load_user_profiles()
+    _, helper_by_prn = compute_helper_rankings(None)
 
-    if not prn:
-        raise HTTPException(status_code=401, detail="Invalid widget token.")
+    req_sec = (section or "ALL").strip()
+    eff_sec = "ALL" if req_sec.upper() == "ALL" else normalize_section(req_sec)
+    query = (q or "").strip().lower()
 
-    snaps = _read_json(SYNC_SNAPSHOTS_FILE, {})
-    snap = snaps.get(prn)
-    if not snap:
-        rec = find_student_record("", prn) or {}
-        lb = _read_json(LEADERBOARD_FILE, {}).get(prn, {})
-        sec = normalize_section(rec.get("section") or lb.get("section") or "I")
-        snap = {
-            "prn": prn,
-            "studentName": lb.get("name") or rec.get("name") or prn,
-            "section": sec,
-            "rollNo": str(rec.get("rollNo") or ""),
-            "attendancePct": float(lb.get("attendancePct", 0) or 0),
-            "present": int(lb.get("present", 0) or 0),
-            "conducted": int(lb.get("conducted", 0) or 0),
-            "attendanceStatus": "safe" if float(lb.get("attendancePct", 0) or 0) >= 75 else "danger",
-            "safeSkips": 0,
-            "needToAttend": 0,
-            "nextClass": {"subjectCode": "-", "subjectName": "Sync in app", "schedule": "Not synced yet"},
-            "coursesCount": len(lb.get("subjects") or []),
-            "assignment": {"pendingCount": 0, "totalCount": 0, "title": "Sync in app", "subjectCode": "-", "dueDate": "-", "isPending": False},
-            "updatedAt": lb.get("updatedLabel") or "-",
-        }
+    results = []
+    for s in students:
+        prn = str(s.get("prn") or "").strip()
+        if not prn or prn == my_prn:
+            continue
+        sec = normalize_section(s.get("section") or "I")
+        if eff_sec != "ALL" and sec != eff_sec:
+            continue
+        brief = _student_brief(prn, lb_all, profiles, helper_by_prn)
+        if query:
+            hay = f"{brief['name']} {prn} {brief['rollNo']} {sec} {brief['bio']}".lower()
+            if query not in hay:
+                continue
+        results.append({
+            **brief,
+            "friendStatus": _friend_relation(fdb, my_prn, prn),
+        })
 
-    anns = _filter_by_section(_read_json(ANNOUNCEMENTS_FILE, []), snap.get("section") or "I")
-    latest_ann = anns[0] if anns else None
+    my_sec = normalize_section(user.get("section") or "I")
+    results.sort(key=lambda x: (0 if x["section"] == my_sec else 1, x["name"].lower()))
     return {
-        **snap,
-        "latestAnnouncement": {
-            "title": latest_ann.get("title") if latest_ann else "No announcements",
-            "message": latest_ann.get("message") if latest_ann else "",
-            "eventDate": (latest_ann.get("eventDate") or "") if latest_ann else "",
-            "createdAt": latest_ann.get("createdAt") if latest_ann else "",
-        },
+        "section": eff_sec,
+        "userSection": my_sec,
+        "sections": sections,
+        "students": results[:180],
+        "total": len(results),
     }
+
+
+@app.post("/api/friends/request")
+def send_friend_request(req: FriendTargetReq, user: Dict[str, Any] = Depends(require_user)):
+    my_prn = str(user["prn"]).strip()
+    target_prn = req.targetPrn.strip()
+    if not target_prn or target_prn == my_prn:
+        raise HTTPException(status_code=400, detail="Invalid student PRN.")
+    if not find_student_record("", target_prn) and target_prn not in _read_json(LEADERBOARD_FILE, {}):
+        raise HTTPException(status_code=404, detail="Student not found.")
+
+    with _DATA_LOCK:
+        db = _load_friends_db()
+        rel = _friend_relation(db, my_prn, target_prn)
+        if rel == "friends":
+            return {"ok": True, "status": "friends"}
+        if rel == "outgoing":
+            return {"ok": True, "status": "outgoing"}
+        if rel == "incoming":
+            db["requests"] = [
+                r for r in db["requests"]
+                if not (str(r.get("fromPrn") or "").strip() == target_prn and str(r.get("toPrn") or "").strip() == my_prn)
+            ]
+            db["friendships"].setdefault(my_prn, [])
+            db["friendships"].setdefault(target_prn, [])
+            if target_prn not in db["friendships"][my_prn]:
+                db["friendships"][my_prn].append(target_prn)
+            if my_prn not in db["friendships"][target_prn]:
+                db["friendships"][target_prn].append(my_prn)
+            _save_friends_db(db)
+            return {"ok": True, "status": "friends"}
+
+        db["requests"].insert(0, {
+            "fromPrn": my_prn,
+            "toPrn": target_prn,
+            "createdAt": datetime.now(IST).strftime("%d %b, %I:%M %p"),
+        })
+        _save_friends_db(db)
+    return {"ok": True, "status": "outgoing"}
+
+
+@app.post("/api/friends/respond")
+def respond_friend_request(req: FriendRespondReq, user: Dict[str, Any] = Depends(require_user)):
+    my_prn = str(user["prn"]).strip()
+    from_prn = req.fromPrn.strip()
+    action = req.action.strip().lower()
+    if action not in ("accept", "decline"):
+        raise HTTPException(status_code=400, detail="Action must be 'accept' or 'decline'.")
+
+    with _DATA_LOCK:
+        db = _load_friends_db()
+        has_req = any(
+            str(r.get("fromPrn") or "").strip() == from_prn and str(r.get("toPrn") or "").strip() == my_prn
+            for r in db["requests"]
+        )
+        if not has_req:
+            raise HTTPException(status_code=404, detail="Friend request not found.")
+        db["requests"] = [
+            r for r in db["requests"]
+            if not (str(r.get("fromPrn") or "").strip() == from_prn and str(r.get("toPrn") or "").strip() == my_prn)
+        ]
+        if action == "accept":
+            db["friendships"].setdefault(my_prn, [])
+            db["friendships"].setdefault(from_prn, [])
+            if from_prn not in db["friendships"][my_prn]:
+                db["friendships"][my_prn].append(from_prn)
+            if my_prn not in db["friendships"][from_prn]:
+                db["friendships"][from_prn].append(my_prn)
+        _save_friends_db(db)
+    return {"ok": True, "status": "friends" if action == "accept" else "none"}
+
+
+@app.post("/api/friends/cancel")
+def cancel_friend_request(req: FriendTargetReq, user: Dict[str, Any] = Depends(require_user)):
+    my_prn = str(user["prn"]).strip()
+    target_prn = req.targetPrn.strip()
+    with _DATA_LOCK:
+        db = _load_friends_db()
+        db["requests"] = [
+            r for r in db["requests"]
+            if not (str(r.get("fromPrn") or "").strip() == my_prn and str(r.get("toPrn") or "").strip() == target_prn)
+        ]
+        _save_friends_db(db)
+    return {"ok": True, "status": "none"}
+
+
+@app.delete("/api/friends/{target_prn}")
+def remove_friend(target_prn: str, user: Dict[str, Any] = Depends(require_user)):
+    my_prn = str(user["prn"]).strip()
+    t_prn = target_prn.strip()
+    with _DATA_LOCK:
+        db = _load_friends_db()
+        if my_prn in db["friendships"]:
+            db["friendships"][my_prn] = [p for p in db["friendships"][my_prn] if str(p).strip() != t_prn]
+        if t_prn in db["friendships"]:
+            db["friendships"][t_prn] = [p for p in db["friendships"][t_prn] if str(p).strip() != my_prn]
+        _save_friends_db(db)
+    return {"ok": True, "status": "none"}
+
+
+@app.post("/api/lectures/rsvp")
+def set_lecture_rsvp(req: LectureRsvpReq, user: Dict[str, Any] = Depends(require_user)):
+    my_prn = str(user["prn"]).strip()
+    lkey = req.lectureKey.strip()
+    st = req.status.strip().lower()
+    if st not in ("coming", "skipping", "clear"):
+        raise HTTPException(status_code=400, detail="Status must be 'coming', 'skipping', or 'clear'.")
+
+    now_ist = datetime.now(IST)
+    today_iso = now_ist.strftime("%Y-%m-%d")
+
+    # Strictly enforce: user can ONLY mark Tick/Cross when they actually have this lecture scheduled today!
+    today_lecs, _ = _extract_student_lectures(my_prn, None)
+    matched = next((l for l in today_lecs if l["lectureKey"] == lkey), None)
+    if not matched:
+        raise HTTPException(
+            status_code=400,
+            detail="You can only mark Coming / Not Coming when you have this lecture scheduled today.",
+        )
+
+    with _DATA_LOCK:
+        db = _prune_old_rsvps(_load_rsvp_db(), now_ist)
+        day_map = db.setdefault(today_iso, {})
+        user_map = day_map.setdefault(my_prn, {})
+        if st == "clear":
+            user_map.pop(lkey, None)
+        else:
+            user_map[lkey] = {
+                "subjectCode": matched["subjectCode"],
+                "subjectShort": matched["subjectShort"],
+                "subjectName": matched["subjectName"],
+                "schedule": matched["schedule"],
+                "status": st,
+                "updatedAt": now_ist.strftime("%I:%M %p"),
+            }
+        _write_json(LECTURE_RSVP_FILE, db)
+
+    updated_today, _ = _extract_student_lectures(my_prn, db.get(today_iso, {}))
+    return {"ok": True, "status": "" if st == "clear" else st, "todayLectures": updated_today}
 
 
 # =====================================================================
@@ -5086,8 +5459,8 @@ def page_people(): return _serve("people.html")
 @app.get("/profile", response_class=HTMLResponse)
 def page_profile(): return _serve("profile.html")
 
-@app.get("/widget", response_class=HTMLResponse)
-def page_widget(): return _serve("widget.html")
+@app.get("/friends", response_class=HTMLResponse)
+def page_friends(): return _serve("friends.html")
 
 @app.get("/cr", response_class=HTMLResponse)
 def page_cr(): return _serve("cr.html")

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<meta name="theme-color" content="#070709">
+<meta name="theme-color" content="#0b1014">
 <meta name="mobile-web-app-capable" content="yes">
 <title>Shared Notes — AshFire</title>
 <link rel="icon" type="image/png" href="/favicon.png">
@@ -76,6 +76,7 @@
 
     <!-- Quick Mode Subrow (All Classes vs My Section) -->
     <div class="subrow-bar" id="notesModeBar">
+      <a href="/attendance" class="subrow-btn" style="text-decoration:none;">&larr; Attendance</a>
       <button type="button" class="subrow-btn active" id="btnAllNotes" onclick="selectNotesSection('ALL')">
         All Classes <span class="subrow-pill" id="cntAllNotes">0</span>
       </button>
@@ -116,7 +117,7 @@
   let sectionsInitialized = false;
 
   if (state) {
-    Portal.mountMobileDock("notes");
+    Portal.mountMobileDock("attendance");
     const initQ = new URLSearchParams(window.location.search).get("q");
     if (initQ) document.getElementById("searchNotes").value = initQ;
     renderCategoryPicker();

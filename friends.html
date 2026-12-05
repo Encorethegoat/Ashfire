@@ -1,0 +1,441 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#0b1014">
+<meta name="mobile-web-app-capable" content="yes">
+<title>Friends &amp; Classes — AshFire</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="shortcut icon" href="/favicon.ico">
+<link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.json">
+<link rel="stylesheet" href="/styles.css">
+<script src="/app_core.js"></script>
+</head>
+<body>
+  <div class="container">
+    <div class="topbar">
+      <div class="topbar-brand">
+        <a href="/dashboard"><img src="/logo.png" alt="AshFire" class="brand-logo"></a>
+        <div>
+          <h2>Friends &amp; Classes</h2>
+          <div id="todayBanner" class="mono" style="font-size:11.5px;color:var(--muted);font-weight:700;">See friends' lectures &amp; mark if you're coming today.</div>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="Portal.resync(this)">Sync</button>
+        <a href="/dashboard" class="btn btn-ghost btn-sm">Home</a>
+      </div>
+    </div>
+
+    <!-- MY LECTURES TODAY (Tick ✓ / Cross ✗ ONLY when lectures are scheduled today) -->
+    <div class="bento-card" style="margin-bottom:16px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <div>
+          <h3 style="font-size:15.5px;">MY LECTURES TODAY</h3>
+          <div class="mono" style="font-size:11px;color:var(--muted);font-weight:700;">Tap ✓ or ✗ to let friends know if you're coming.</div>
+        </div>
+        <span id="myTodayCount" class="tag cyan">0 today</span>
+      </div>
+      <div id="myTodayList" style="display:flex;flex-direction:column;gap:10px;"></div>
+      <div id="myUpcomingWrap" style="display:none;margin-top:12px;padding-top:10px;border-top:1.5px dashed var(--border);">
+        <div class="mono" style="font-size:10.5px;font-weight:800;color:var(--muted);margin-bottom:8px;">NEXT SCHEDULED CLASSES (RSVP UNLOCKS ON LECTURE DAY)</div>
+        <div id="myUpcomingList" style="display:flex;flex-direction:column;gap:6px;"></div>
+      </div>
+    </div>
+
+    <!-- Mode Switcher Subrow -->
+    <div class="subrow-bar" id="friendsSubrow">
+      <button type="button" class="subrow-btn active" data-tab="friends" onclick="switchFriendsTab('friends')">
+        My Friends <span class="subrow-pill" id="cntFriends">0</span>
+      </button>
+      <button type="button" class="subrow-btn" data-tab="requests" onclick="switchFriendsTab('requests')">
+        Requests <span class="subrow-pill" id="cntRequests">0</span>
+      </button>
+      <button type="button" class="subrow-btn" data-tab="add" onclick="switchFriendsTab('add')">
+        Add Friends
+      </button>
+    </div>
+
+    <!-- TAB 1: MY FRIENDS & THEIR CLASSES -->
+    <div id="tabFriends">
+      <div id="friendsGrid" class="cards-grid"></div>
+    </div>
+
+    <!-- TAB 2: INCOMING & OUTGOING REQUESTS -->
+    <div id="tabRequests" style="display:none;">
+      <div class="panel-grid">
+        <div class="bento-card">
+          <h3 style="font-size:15px;margin-bottom:10px;">INCOMING REQUESTS</h3>
+          <div id="incomingList" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+        <div class="bento-card">
+          <h3 style="font-size:15px;margin-bottom:10px;">SENT REQUESTS</h3>
+          <div id="outgoingList" style="display:flex;flex-direction:column;gap:8px;"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 3: DISCOVER & ADD FRIENDS -->
+    <div id="tabAdd" style="display:none;">
+      <div class="bento-card filter-bar" style="margin-bottom:14px;">
+        <input id="discoverSearch" placeholder="Search classmate by name, PRN, or roll no..." oninput="debouncedDiscover()">
+        <select id="discoverSec" onchange="loadDiscover()" style="max-width:210px;">
+          <option value="ALL">All Sections</option>
+        </select>
+        <span id="discoverCount" class="tag yellow" style="margin-left:auto;">0 students</span>
+      </div>
+      <div id="discoverGrid" class="cards-grid"></div>
+    </div>
+  </div>
+
+<script>
+  const state = Portal.requireAuth();
+  let hubData = null;
+  let discoverLoaded = false;
+  let discoverTimer = null;
+  let activeTab = "friends";
+
+  if (state) {
+    Portal.mountMobileDock("friends");
+    const initTab = new URLSearchParams(window.location.search).get("tab");
+    if (initTab && ["friends", "requests", "add"].includes(initTab)) activeTab = initTab;
+    loadHub().then(() => switchFriendsTab(activeTab));
+  }
+
+  function switchFriendsTab(tab) {
+    activeTab = tab;
+    document.querySelectorAll("#friendsSubrow .subrow-btn").forEach(b => {
+      b.classList.toggle("active", b.dataset.tab === tab);
+    });
+    document.getElementById("tabFriends").style.display = tab === "friends" ? "block" : "none";
+    document.getElementById("tabRequests").style.display = tab === "requests" ? "block" : "none";
+    document.getElementById("tabAdd").style.display = tab === "add" ? "block" : "none";
+    if (tab === "add" && !discoverLoaded) {
+      loadDiscover();
+    }
+  }
+
+  async function loadHub() {
+    if (!hubData) {
+      document.getElementById("myTodayList").innerHTML = Portal.skeletonHtml(1);
+      document.getElementById("friendsGrid").innerHTML = Portal.skeletonHtml(3);
+    }
+    try {
+      hubData = await Portal.api("/api/friends");
+      document.getElementById("todayBanner").textContent = `${hubData.todayLabel || "Today"} · Live class attendance with friends`;
+      document.getElementById("cntFriends").textContent = (hubData.friends || []).length;
+      document.getElementById("cntRequests").textContent = (hubData.incomingRequests || []).length;
+      Portal.setFriendBadge(hubData.pendingCount || 0);
+      renderMyLectures();
+      renderFriendsList();
+      renderRequests();
+    } catch (ex) {
+      document.getElementById("myTodayList").innerHTML = `<div class="mono" style="font-size:12px;color:var(--muted);">${Portal.escapeHtml(ex.message)}</div>`;
+    }
+  }
+
+  function renderPeerRow(list, label, cls) {
+    if (!list || !list.length) return "";
+    return `
+      <div class="peer-chip-row">
+        <span class="${cls}">${label} (${list.length})</span>
+        ${list.map(p => `
+          <a href="/profile?prn=${encodeURIComponent(p.prn)}" class="peer-chip">
+            <img src="${p.avatarUrl}" alt="">
+            <span>${Portal.escapeHtml(p.name.split(" ")[0])}</span>
+          </a>`).join("")}
+      </div>`;
+  }
+
+  function renderMyLectures() {
+    const today = (hubData && hubData.myLecturesToday) || [];
+    const upcoming = (hubData && hubData.myUpcomingLectures) || [];
+    document.getElementById("myTodayCount").textContent = `${today.length} today`;
+
+    if (today.length) {
+      document.getElementById("myTodayList").innerHTML = today.map(lec => `
+        <div class="lecture-rsvp-card">
+          <div class="lecture-rsvp-top">
+            <div style="min-width:0;flex:1;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <span class="tag tag-subject" style="font-size:10px;padding:2px 8px;">${Portal.escapeHtml(lec.subjectShort)}</span>
+                <strong style="font-size:13.5px;">${Portal.escapeHtml(lec.subjectName)}</strong>
+              </div>
+              <div class="mono" style="font-size:11px;color:var(--muted);margin-top:3px;">
+                ${Portal.escapeHtml(lec.schedule)}${lec.facultyName ? " · " + Portal.escapeHtml(lec.facultyName) : ""}
+              </div>
+            </div>
+            <div class="rsvp-btn-group">
+              <button type="button"
+                class="rsvp-btn rsvp-tick ${lec.status === 'coming' ? 'active' : ''}"
+                data-key="${Portal.escapeHtml(lec.lectureKey)}"
+                data-next="${lec.status === 'coming' ? 'clear' : 'coming'}"
+                onclick="markLecture(this)"
+                title="Mark Coming">✓ Coming</button>
+              <button type="button"
+                class="rsvp-btn rsvp-cross ${lec.status === 'skipping' ? 'active' : ''}"
+                data-key="${Portal.escapeHtml(lec.lectureKey)}"
+                data-next="${lec.status === 'skipping' ? 'clear' : 'skipping'}"
+                onclick="markLecture(this)"
+                title="Mark Not Coming">✗</button>
+            </div>
+          </div>
+          ${renderPeerRow(lec.friendsComing, "✓ Coming", "rsvp-pill-coming")}
+          ${renderPeerRow(lec.friendsSkipping, "✗ Skipping", "rsvp-pill-skipping")}
+        </div>
+      `).join("");
+    } else {
+      document.getElementById("myTodayList").innerHTML = `
+        <div class="item-row">
+          <div class="item-main">
+            <strong style="font-size:13px;">No lectures scheduled today</strong>
+            <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;">
+              The ✓ / ✗ attendance buttons appear automatically when you have a lecture today. Tap Sync if your ERP timetable was updated.
+            </div>
+          </div>
+        </div>`;
+    }
+
+    const upWrap = document.getElementById("myUpcomingWrap");
+    if (upcoming.length) {
+      upWrap.style.display = "block";
+      document.getElementById("myUpcomingList").innerHTML = upcoming.map(lec => `
+        <div class="item-row" style="padding:8px 10px;">
+          <div class="item-main">
+            <span class="tag neutral" style="font-size:9.5px;padding:2px 6px;margin-right:6px;">${Portal.escapeHtml(lec.subjectShort)}</span>
+            <strong style="font-size:12.5px;">${Portal.escapeHtml(lec.subjectName)}</strong>
+          </div>
+          <span class="mono" style="font-size:11px;color:var(--muted);font-weight:700;">${Portal.escapeHtml(lec.schedule)}</span>
+        </div>
+      `).join("");
+    } else {
+      upWrap.style.display = "none";
+    }
+  }
+
+  async function markLecture(btn) {
+    const key = btn.dataset.key;
+    const nextStatus = btn.dataset.next;
+    btn.disabled = true;
+    try {
+      await Portal.api("/api/lectures/rsvp", {
+        method: "POST",
+        body: { lectureKey: key, status: nextStatus }
+      });
+      const msg = nextStatus === "coming" ? "Marked ✓ Coming for this lecture."
+        : (nextStatus === "skipping" ? "Marked ✗ Not Coming for this lecture." : "Lecture status cleared.");
+      Portal.toast(msg, nextStatus === "coming" ? "success" : "info", 2400);
+      await loadHub();
+    } catch (ex) {
+      Portal.toast(ex.message || "Could not update lecture status.", "error");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function statusPillHtml(st) {
+    if (st === "coming") return `<span class="rsvp-pill-coming">✓ COMING</span>`;
+    if (st === "skipping") return `<span class="rsvp-pill-skipping">✗ NOT COMING</span>`;
+    return `<span class="rsvp-pill-pending">UNDECIDED</span>`;
+  }
+
+  function renderFriendsList() {
+    const list = (hubData && hubData.friends) || [];
+    const grid = document.getElementById("friendsGrid");
+    if (!list.length) {
+      grid.innerHTML = `
+        <div class="bento-card" style="grid-column:1 / -1;text-align:center;padding:24px;">
+          <strong style="font-size:15px;">No friends added yet</strong>
+          <div class="mono" style="font-size:11.5px;color:var(--muted);margin:6px 0 14px;">
+            Add classmates from any section to see their classes and whether they're coming today.
+          </div>
+          <button type="button" class="btn btn-mint btn-sm" onclick="switchFriendsTab('add')">+ Find &amp; Add Friends</button>
+        </div>`;
+      return;
+    }
+
+    grid.innerHTML = list.map(f => {
+      const todayLecs = f.todayLectures || [];
+      const upLecs = f.upcomingLectures || [];
+      const todayHtml = todayLecs.length
+        ? todayLecs.map(l => `
+            <div class="item-row" style="padding:8px 10px;">
+              <div class="item-main">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <span class="tag tag-subject" style="font-size:9.5px;padding:2px 6px;">${Portal.escapeHtml(l.subjectShort)}</span>
+                  <strong style="font-size:12.5px;">${Portal.escapeHtml(l.subjectName)}</strong>
+                </div>
+                <div class="mono" style="font-size:10.5px;color:var(--muted);margin-top:2px;">${Portal.escapeHtml(l.schedule)}</div>
+              </div>
+              ${statusPillHtml(l.status)}
+            </div>`).join("")
+        : `<div class="mono" style="font-size:11px;color:var(--muted);padding:6px 2px;">No lectures scheduled today.</div>`;
+
+      const upHtml = !todayLecs.length && upLecs.length
+        ? `<div class="mono" style="font-size:10px;color:var(--muted);font-weight:800;margin-top:2px;">NEXT: ${Portal.escapeHtml(upLecs[0].subjectShort)} · ${Portal.escapeHtml(upLecs[0].schedule)}</div>`
+        : "";
+
+      return `
+        <div class="bento-card friend-card">
+          <div class="friend-card-head">
+            <a href="/profile?prn=${encodeURIComponent(f.prn)}">
+              <img class="friend-avatar" src="${f.avatarUrl}" alt="">
+            </a>
+            <div style="min-width:0;flex:1;">
+              <a href="/profile?prn=${encodeURIComponent(f.prn)}" style="font-weight:800;font-size:14.5px;display:block;word-break:break-word;">${Portal.escapeHtml(f.name)}</a>
+              <div class="mono" style="font-size:11px;color:var(--muted);margin-top:2px;">SEC ${Portal.escapeHtml(f.section)}${f.rollNo ? " · ROLL #" + Portal.escapeHtml(f.rollNo) : ""}</div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" style="min-height:30px;padding:4px 10px;font-size:10px;" data-prn="${Portal.escapeHtml(f.prn)}" data-name="${Portal.escapeHtml(f.name)}" onclick="unfriend(this.dataset.prn, this.dataset.name)">Unfriend</button>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:6px;">
+            <div class="mono" style="font-size:10px;font-weight:800;color:var(--muted);">TODAY'S LECTURES</div>
+            ${todayHtml}
+            ${upHtml}
+          </div>
+        </div>`;
+    }).join("");
+  }
+
+  function renderRequests() {
+    const inc = (hubData && hubData.incomingRequests) || [];
+    const out = (hubData && hubData.outgoingRequests) || [];
+
+    document.getElementById("incomingList").innerHTML = inc.length
+      ? inc.map(r => `
+          <div class="item-row">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+              <img src="${r.avatarUrl}" style="width:38px;height:38px;border-radius:999px;object-fit:cover;border:1.5px solid var(--border);">
+              <div class="item-main">
+                <a href="/profile?prn=${encodeURIComponent(r.prn)}" style="font-weight:800;font-size:13px;">${Portal.escapeHtml(r.name)}</a>
+                <div class="mono" style="font-size:10.5px;color:var(--muted);">SEC ${Portal.escapeHtml(r.section)} · PRN ${Portal.escapeHtml(r.prn)}</div>
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-mint btn-sm" data-prn="${Portal.escapeHtml(r.prn)}" onclick="respondReq(this.dataset.prn, 'accept')">Accept</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-prn="${Portal.escapeHtml(r.prn)}" onclick="respondReq(this.dataset.prn, 'decline')">Decline</button>
+            </div>
+          </div>`).join("")
+      : `<div class="mono" style="font-size:12px;color:var(--muted);">No incoming friend requests.</div>`;
+
+    document.getElementById("outgoingList").innerHTML = out.length
+      ? out.map(r => `
+          <div class="item-row">
+            <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+              <img src="${r.avatarUrl}" style="width:38px;height:38px;border-radius:999px;object-fit:cover;border:1.5px solid var(--border);">
+              <div class="item-main">
+                <a href="/profile?prn=${encodeURIComponent(r.prn)}" style="font-weight:800;font-size:13px;">${Portal.escapeHtml(r.name)}</a>
+                <div class="mono" style="font-size:10.5px;color:var(--muted);">SEC ${Portal.escapeHtml(r.section)} · Sent ${Portal.escapeHtml(r.createdAt || "")}</div>
+              </div>
+            </div>
+            <button type="button" class="btn btn-ghost btn-sm" data-prn="${Portal.escapeHtml(r.prn)}" onclick="cancelReq(this.dataset.prn)">Cancel</button>
+          </div>`).join("")
+      : `<div class="mono" style="font-size:12px;color:var(--muted);">No pending sent requests.</div>`;
+  }
+
+  function debouncedDiscover() {
+    clearTimeout(discoverTimer);
+    discoverTimer = setTimeout(loadDiscover, 180);
+  }
+
+  async function loadDiscover() {
+    const q = (document.getElementById("discoverSearch").value || "").trim();
+    const secSel = document.getElementById("discoverSec");
+    const sec = secSel.value || "ALL";
+    if (!discoverLoaded) {
+      document.getElementById("discoverGrid").innerHTML = Portal.skeletonHtml(4);
+    }
+    try {
+      const res = await Portal.api(`/api/friends/discover?section=${encodeURIComponent(sec)}&q=${encodeURIComponent(q)}`);
+      if (!discoverLoaded && (res.sections || []).length) {
+        const mySec = res.userSection || Portal.getSection();
+        const ordered = [mySec, ...res.sections.filter(s => s !== mySec)];
+        secSel.innerHTML = `<option value="ALL">All Sections</option>` +
+          ordered.map(s => `<option value="${Portal.escapeHtml(s)}">${s === mySec ? "My Section · " : ""}Section ${Portal.escapeHtml(s)}</option>`).join("");
+        discoverLoaded = true;
+      }
+      const list = res.students || [];
+      document.getElementById("discoverCount").textContent = `${res.total || list.length} students`;
+      document.getElementById("discoverGrid").innerHTML = list.length
+        ? list.map(s => {
+            let actBtn = `<button type="button" class="btn btn-mint btn-sm" data-prn="${Portal.escapeHtml(s.prn)}" onclick="sendReq(this.dataset.prn, this)">+ Add Friend</button>`;
+            if (s.friendStatus === "friends") {
+              actBtn = `<span class="rsvp-pill-coming">✓ Friends</span>`;
+            } else if (s.friendStatus === "outgoing") {
+              actBtn = `<button type="button" class="btn btn-ghost btn-sm" data-prn="${Portal.escapeHtml(s.prn)}" onclick="cancelReq(this.dataset.prn)">Requested</button>`;
+            } else if (s.friendStatus === "incoming") {
+              actBtn = `<button type="button" class="btn btn-yellow btn-sm" data-prn="${Portal.escapeHtml(s.prn)}" onclick="respondReq(this.dataset.prn, 'accept')">Accept</button>`;
+            }
+            return `
+              <div class="bento-card" style="padding:14px;">
+                <div style="display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap;">
+                  <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1;">
+                    <a href="/profile?prn=${encodeURIComponent(s.prn)}">
+                      <img src="${s.avatarUrl}" style="width:42px;height:42px;border-radius:999px;object-fit:cover;border:1.5px solid var(--border);">
+                    </a>
+                    <div style="min-width:0;">
+                      <a href="/profile?prn=${encodeURIComponent(s.prn)}" style="font-weight:800;font-size:13.5px;display:block;word-break:break-word;">${Portal.escapeHtml(s.name)}</a>
+                      <div class="mono" style="font-size:10.5px;color:var(--muted);">SEC ${Portal.escapeHtml(s.section)}${s.rollNo ? " · #" + Portal.escapeHtml(s.rollNo) : ""} · ${Portal.escapeHtml(s.prn)}</div>
+                    </div>
+                  </div>
+                  ${actBtn}
+                </div>
+              </div>`;
+          }).join("")
+        : `<div class="bento-card" style="grid-column:1 / -1;text-align:center;color:var(--muted);">No students found.</div>`;
+    } catch (ex) {
+      document.getElementById("discoverGrid").innerHTML = `<div class="bento-card">${Portal.escapeHtml(ex.message)}</div>`;
+    }
+  }
+
+  async function sendReq(prn, btn) {
+    if (btn) btn.disabled = true;
+    try {
+      const res = await Portal.api("/api/friends/request", { method: "POST", body: { targetPrn: prn } });
+      Portal.toast(res.status === "friends" ? "You are now friends!" : "Friend request sent.", "success");
+      await loadHub();
+      if (discoverLoaded) await loadDiscover();
+    } catch (ex) {
+      Portal.toast(ex.message || "Could not send request.", "error");
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  async function respondReq(fromPrn, action) {
+    try {
+      await Portal.api("/api/friends/respond", { method: "POST", body: { fromPrn, action } });
+      Portal.toast(action === "accept" ? "Friend added!" : "Request declined.", action === "accept" ? "success" : "info");
+      await loadHub();
+      if (discoverLoaded) await loadDiscover();
+    } catch (ex) {
+      Portal.toast(ex.message || "Action failed.", "error");
+    }
+  }
+
+  async function cancelReq(targetPrn) {
+    try {
+      await Portal.api("/api/friends/cancel", { method: "POST", body: { targetPrn } });
+      Portal.toast("Friend request cancelled.", "info");
+      await loadHub();
+      if (discoverLoaded) await loadDiscover();
+    } catch (ex) {
+      Portal.toast(ex.message || "Could not cancel request.", "error");
+    }
+  }
+
+  async function unfriend(prn, name) {
+    const ok = await Portal.confirm(`Remove ${name} from your friends list?`, { title: "Remove Friend", confirmText: "Remove", danger: true });
+    if (!ok) return;
+    try {
+      await Portal.api(`/api/friends/${encodeURIComponent(prn)}`, { method: "DELETE" });
+      Portal.toast(`${name} removed from friends.`, "info");
+      await loadHub();
+      if (discoverLoaded) await loadDiscover();
+    } catch (ex) {
+      Portal.toast(ex.message || "Could not remove friend.", "error");
+    }
+  }
+</script>
+</body>
+</html>
